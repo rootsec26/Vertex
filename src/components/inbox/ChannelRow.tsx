@@ -1,8 +1,8 @@
 "use client";
 
-import { BellOff, Lock, Pin } from "lucide-react";
+import { BellOff, Lock, Pin, Trash2 } from "lucide-react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { UnreadBadge } from "@/components/ui/Badges";
 import { useApp } from "@/lib/store";
 import type { Channel } from "@/lib/types";
@@ -15,7 +15,8 @@ function firstName(name: string) {
 
 export function ChannelRow({ channel }: { channel: Channel }) {
   const pathname = usePathname();
-  const { messages, getUser, me } = useApp();
+  const router = useRouter();
+  const { messages, getUser, me, deleteDm } = useApp();
   const last = messages[channel.id]?.at(-1);
   const author = last ? getUser(last.authorId) : undefined;
   const active = pathname === `/chat/${channel.id}`;
@@ -42,7 +43,7 @@ export function ChannelRow({ channel }: { channel: Channel }) {
         }`}
       />
       <ChannelIcon channel={channel} size={46} />
-      <div className="min-w-0 flex-1">
+      <div className={`min-w-0 flex-1 ${channel.kind === "dm" ? "pe-9" : ""}`}>
         <div className="flex items-center gap-1.5">
           <span className={`truncate text-sm font-medium ${active ? "text-slate-100" : ""}`}>
             {channel.name}
@@ -63,6 +64,23 @@ export function ChannelRow({ channel }: { channel: Channel }) {
           <UnreadBadge count={channel.unread} muted={channel.muted} />
         </div>
       </div>
+      {channel.kind === "dm" && (
+        <button
+          type="button"
+          aria-label="حذف المحادثة"
+          title="حذف المحادثة"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!window.confirm("هل تريد حذف هذه المحادثة؟")) return;
+            deleteDm(channel.id);
+            if (active) router.push("/");
+          }}
+          className="absolute end-2 top-1/2 z-10 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-muted opacity-100 transition hover:bg-rose-500/10 hover:text-rose-400 md:opacity-0 md:group-hover:opacity-100"
+        >
+          <Trash2 size={15} />
+        </button>
+      )}
     </Link>
   );
 }

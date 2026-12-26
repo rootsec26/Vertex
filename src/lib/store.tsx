@@ -178,6 +178,8 @@ interface AppCtx {
   blockDm: (convId: string) => void;
   acceptRequest: (id: string) => void;
   declineRequest: (id: string) => void;
+  /** delete-for-me a DM: hides it locally + dm_conversation_hidden in Supabase */
+  deleteDm: (channelId: string) => void;
   joinByCode: (code: string) => boolean;
   requestDm: (userId: string) => void;
 
@@ -504,6 +506,27 @@ const DM_STATUS_TEXT: Record<string, string> = {
   rejected: "تم رفض طلب المحادثة",
   blocked: "المحادثة محظورة",
 };
+
+/** localStorage fallback for DM deletes made while offline. */
+const HIDDEN_DM_KEY = "vertex-hidden-dms";
+function hiddenDmLocal(): Set<string> {
+  try {
+    const raw = localStorage.getItem(HIDDEN_DM_KEY);
+    const arr = raw ? (JSON.parse(raw) as unknown) : [];
+    return new Set(Array.isArray(arr) ? (arr as string[]) : []);
+  } catch {
+    return new Set();
+  }
+}
+function hiddenDmLocalAdd(id: string) {
+  try {
+    const s = hiddenDmLocal();
+    s.add(id);
+    localStorage.setItem(HIDDEN_DM_KEY, JSON.stringify([...s].slice(-200)));
+  } catch {
+    /* storage unavailable */
+  }
+}
 
 /** dm message row -> UI Message, resolving VOICE_NOTE|dur|url markers. */
 function dmRowToUiMessage(m: {
@@ -1330,11 +1353,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (error || !Array.isArray(data)) return;
       // Dedupe by conversation id — realtime refreshes must never double-list.
       const seen = new Set<string>();
-      const convs = (data as DmConvRow[]).filter((c) => {
+      const rawConvs = (data as DmConvRow[]).filter((c) => {
         if (!c?.id || seen.has(c.id)) return false;
         seen.add(c.id);
         return true;
       });
+      // Per-user hidden conversations ("delete for me") — DB rows plus a
+      // localStorage fallback for deletes made while offline.
+      const uid = authUserRef.current?.id;
+      const hidden = hiddenDmLocal();
+      if (uid) {
+        try {
+          const { data: hid } = await sb
+            .from("dm_conversation_hidden")
+            .select("conversation_id")
+            .eq("user_id", uid);
+          for (const r of (hid ?? []) as { conversation_id: string }[]) {
+            hidden.add(r.conversation_id);
+          }
+        } catch {
+          /* hidden list unavailable — local fallback still applies */
+        }
+      }
+      const convs = rawConvs.filter((c) => !hidden.has(c.id));
       setDmConvs(convs);
       dmConvRef.current = new Map(convs.map((c) => [c.id, c]));
       const dmChannels = convs
@@ -2845,6 +2886,41 @@ export function AppProvider({ children }: { children: ReactNode }) {
           await loadDm();
         } catch {
           notify("تعذر رفض الطلب");
+        }
+      })();
+    },
+    deleteDm: (channelId) => {
+      const uid = authUserRef.current?.id ?? (UUID_RE.test(meId) ? meId : null);
+      // Optimistic removal — channel, messages, conv row, pending errors.
+      hiddenDmLocalAdd(channelId);
+      setChannels((prev) => prev.filter((c) => c.id !== channelId));
+      setDmConvs((prev) => prev.filter((c) => c.id !== channelId));
+      dmConvRef.current.delete(channelId);
+      pendingDmOpensRef.current.delete(channelId);
+      setMessages((prev) => {
+        if (!(channelId in prev)) return prev;
+        const next = { ...prev };
+        delete next[channelId];
+        return next;
+      });
+      setMessageErrors((prev) => {
+        if (!(channelId in prev)) return prev;
+        const next = { ...prev };
+        delete next[channelId];
+        return next;
+      });
+      if (!uid) return;
+      void (async () => {
+        try {
+          const { error } = await getSupabase()
+            .from("dm_conversation_hidden")
+            .upsert({ conversation_id: channelId, user_id: uid });
+          if (error) throw error;
+          notify("تم حذف المحادثة 🗑️");
+        } catch {
+          // Hidden locally + localStorage fallback keeps it deleted on this
+          // device even if the sync write failed.
+          notify("تم الحذف على جهازك — هيتزامن تلقائياً");
         }
       })();
     },

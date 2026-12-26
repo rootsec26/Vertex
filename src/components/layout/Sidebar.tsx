@@ -51,12 +51,14 @@ export function Sidebar() {
     fn();
   };
 
-  const Tip = ({ label, children }: { label: string; children: ReactNode }) => (
+  const Tip = ({ label, children, hide }: { label: string; children: ReactNode; hide?: boolean }) => (
     <span className="group relative flex">
       {children}
-      <span className="pointer-events-none absolute right-full top-1/2 z-[100] mr-2 -translate-y-1/2 whitespace-nowrap rounded-lg border border-white/10 bg-elev/95 px-2.5 py-1 text-[11px] font-medium text-fg opacity-0 shadow-2xl backdrop-blur-xl transition-opacity duration-150 group-hover:opacity-100">
-        {label}
-      </span>
+      {!hide && (
+        <span className="pointer-events-none absolute right-full top-1/2 z-[100] mr-2 -translate-y-1/2 whitespace-nowrap rounded-lg border border-white/10 bg-[#0B0F0D] px-2.5 py-1 text-[11px] font-medium text-fg opacity-0 shadow-2xl transition-opacity duration-150 group-hover:opacity-100">
+          {label}
+        </span>
+      )}
     </span>
   );
 
@@ -110,13 +112,13 @@ export function Sidebar() {
           </Link>
         </Tip>
         <div ref={moreRef} className="relative">
-          <Tip label="المزيد">
+          <Tip label="المزيد" hide={moreOpen}>
             <button onClick={() => setMoreOpen((v) => !v)} className={itemCls(moreOpen)}>
               <Ellipsis size={20} />
             </button>
           </Tip>
           {moreOpen && (
-            <div className="animate-fade absolute bottom-0 right-full z-[100] mr-2 w-52 overflow-hidden rounded-2xl border border-white/10 bg-elev/95 shadow-2xl shadow-black/60 backdrop-blur-xl">
+            <div className="animate-fade absolute bottom-0 right-full z-[200] mr-2 w-52 overflow-hidden rounded-2xl border border-white/10 bg-[#0B0F0D] shadow-2xl shadow-black/70">
               <button
                 onClick={go(() => openSheet("myProfile"))}
                 className="flex w-full items-center gap-2.5 px-4 py-3 text-start text-sm font-medium text-fg transition hover:bg-surface"
