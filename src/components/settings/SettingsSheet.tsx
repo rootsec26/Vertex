@@ -4,6 +4,7 @@ import {
   Bell,
   BellRing,
   ChevronLeft,
+  Download,
   LogOut,
   Moon,
   Palette,
@@ -45,6 +46,26 @@ export function SettingsSheet() {
         </div>
         <ChevronLeft size={18} className="text-muted" />
       </button>
+
+      <h3 className="mb-2 mt-6 text-xs font-bold text-muted">التطبيق</h3>
+      <div className="divide-y divide-line rounded-2xl border border-line">
+        <button
+          onClick={() => {
+            closeSheet();
+            router.push("/install");
+          }}
+          className="flex w-full items-center gap-3 p-3.5 text-start transition hover:bg-elev/60"
+        >
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent/15 text-accent">
+            <Download size={18} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-semibold">تحميل تطبيق Vertex</div>
+            <div className="text-xs text-muted">ثبّته على Android و iPhone والكمبيوتر</div>
+          </div>
+          <ChevronLeft size={18} className="text-muted" />
+        </button>
+      </div>
 
       <h3 className="mb-2 mt-6 text-xs font-bold text-muted">الإشعارات</h3>
       <div className="divide-y divide-line rounded-2xl border border-line">
