@@ -59,7 +59,7 @@ export function UnreadBadge({ count, muted }: { count: number; muted?: boolean }
   return (
     <span
       className={`inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[11px] font-bold leading-none ${
-        muted ? "bg-elev text-muted" : "bg-accent text-white"
+        muted ? "bg-elev text-muted" : "bg-accent text-on-accent"
       }`}
     >
       {count > 99 ? "٩٩+" : count.toLocaleString("ar-EG")}

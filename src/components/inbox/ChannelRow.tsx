@@ -35,9 +35,9 @@ export function ChannelRow({ channel }: { channel: Channel }) {
         active ? "bg-accent/[0.09]" : "hover:bg-white/[0.03]"
       }`}
     >
-      {/* Active indicator: thin glowing indigo bar on the inline-start edge */}
+      {/* Active indicator: thin emerald bar on the inline-start edge */}
       <span
-        className={`absolute inset-y-2.5 start-0 w-[3px] rounded-full bg-accent shadow-[0_0_10px_rgba(99,102,241,0.9)] transition-opacity duration-150 ${
+        className={`absolute inset-y-2.5 start-0 w-[3px] rounded-full bg-accent shadow-[0_0_12px_rgba(16,185,129,0.8)] transition-opacity duration-150 ${
           active ? "opacity-100" : "opacity-0"
         }`}
       />

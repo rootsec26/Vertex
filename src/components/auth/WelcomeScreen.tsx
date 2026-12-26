@@ -36,7 +36,7 @@ export function WelcomeScreen() {
       <div className="bg-grid absolute inset-0" />
       <div
         className="pointer-events-none absolute -top-40 start-1/2 h-[420px] w-[420px] -translate-x-1/2 rounded-full opacity-60 blur-3xl"
-        style={{ background: "radial-gradient(circle, rgba(99,102,241,0.5), transparent 70%)" }}
+        style={{ background: "radial-gradient(circle, rgba(16,185,129,0.35), transparent 70%)" }}
       />
 
       <main className="relative w-full max-w-sm text-center">

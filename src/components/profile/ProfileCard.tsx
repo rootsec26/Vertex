@@ -23,7 +23,7 @@ export function ProfileCard() {
           className="absolute inset-0 opacity-90"
           style={{
             background:
-              "radial-gradient(circle at 20% 20%, rgba(99,102,241,0.55), transparent 60%), radial-gradient(circle at 85% 80%, rgba(139,92,246,0.4), transparent 55%)",
+              "radial-gradient(circle at 20% 20%, rgba(16,185,129,0.45), transparent 60%), radial-gradient(circle at 85% 80%, rgba(255,255,255,0.14), transparent 55%)",
           }}
         />
         <div className="bg-grid absolute inset-0" />
@@ -70,7 +70,7 @@ export function ProfileCard() {
                 closeProfile();
                 openSheet("myProfile");
               }}
-              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-accent py-3 text-sm font-semibold text-white transition hover:bg-accent-strong"
+              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-accent py-3 text-sm font-semibold text-on-accent transition hover:bg-accent-strong"
             >
               <Pencil size={16} />
               تعديل ملفي
@@ -79,7 +79,7 @@ export function ProfileCard() {
             <Link
               href={`/chat/${existingDm.id}`}
               onClick={closeProfile}
-              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-accent py-3 text-sm font-semibold text-white transition hover:bg-accent-strong"
+              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-accent py-3 text-sm font-semibold text-on-accent transition hover:bg-accent-strong"
             >
               <MessageCircleMore size={17} />
               فتح المحادثة
@@ -90,7 +90,7 @@ export function ProfileCard() {
                 requestDm(user.id);
                 closeProfile();
               }}
-              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-accent py-3 text-sm font-semibold text-white transition hover:bg-accent-strong"
+              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-accent py-3 text-sm font-semibold text-on-accent transition hover:bg-accent-strong"
             >
               <MessageCircleMore size={17} />
               طلب محادثة خاصة

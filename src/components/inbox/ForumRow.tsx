@@ -23,10 +23,10 @@ export function ForumRow({ forum }: { forum: Forum }) {
     >
       <span
         aria-hidden
-        className="inline-flex h-[46px] w-[46px] shrink-0 items-center justify-center text-white"
+        className="inline-flex h-[46px] w-[46px] shrink-0 items-center justify-center text-emerald-950"
         style={{
           borderRadius: "32%",
-          background: "linear-gradient(135deg,#34D399,#0D9488)",
+          background: "linear-gradient(135deg,#34D399,#059669)",
           boxShadow: "inset 0 0 0 1.5px rgba(255,255,255,0.22), 0 0 0 1.5px var(--line)",
         }}
       >

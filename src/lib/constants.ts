@@ -13,14 +13,14 @@ import {
 import type { GlyphKey, Role, StatusKey, SubjectKey } from "./types";
 
 export const AVATAR_GRADIENTS = [
-  "linear-gradient(135deg,#6366F1,#8B5CF6)",
-  "linear-gradient(135deg,#38BDF8,#2563EB)",
-  "linear-gradient(135deg,#34D399,#0D9488)",
-  "linear-gradient(135deg,#FBBF24,#EA580C)",
-  "linear-gradient(135deg,#FB7185,#DB2777)",
-  "linear-gradient(135deg,#E879F9,#7C3AED)",
-  "linear-gradient(135deg,#94A3B8,#475569)",
-  "linear-gradient(135deg,#A3E635,#16A34A)",
+  "linear-gradient(135deg,#34D399,#059669)",
+  "linear-gradient(135deg,#6EE7B7,#10B981)",
+  "linear-gradient(135deg,#A7F3D0,#047857)",
+  "linear-gradient(135deg,#10B981,#065F46)",
+  "linear-gradient(135deg,#99F6E4,#0D9488)",
+  "linear-gradient(135deg,#34D399,#166534)",
+  "linear-gradient(135deg,#D1FAE5,#059669)",
+  "linear-gradient(135deg,#5EEAD4,#0F766E)",
 ];
 
 export const GLYPHS: Record<Exclude<GlyphKey, "initial">, LucideIcon> = {
@@ -60,7 +60,7 @@ export const ROLE_META: Record<
   teacher: {
     label: "مدرّس",
     verified: true,
-    cls: "bg-indigo-500/15 text-indigo-400 border-indigo-400/30",
+    cls: "bg-emerald-500/15 text-emerald-300 border-emerald-400/30",
   },
   moderator: {
     label: "مشرف",
@@ -70,7 +70,7 @@ export const ROLE_META: Record<
   staff: {
     label: "طاقم العمل",
     verified: false,
-    cls: "bg-violet-500/15 text-violet-400 border-violet-400/30",
+    cls: "bg-emerald-500/10 text-emerald-200/80 border-emerald-500/25",
   },
   top_student: {
     label: "طالب متميز",
@@ -86,7 +86,7 @@ export const MODERATION_ROLES: Role[] = ["founder", "teacher", "moderator", "sta
 export const STATUS_META: Record<StatusKey, { label: string; cls: string }> = {
   studying: {
     label: "بذاكر دلوقتي 📚",
-    cls: "bg-indigo-500/15 text-indigo-400 border-indigo-400/25",
+    cls: "bg-emerald-500/15 text-emerald-300 border-emerald-400/25",
   },
   available: {
     label: "متاح للأسئلة 💡",
@@ -110,7 +110,7 @@ export const STATUS_KEYS = Object.keys(STATUS_META) as StatusKey[];
 
 export const SUBJECT_META: Record<SubjectKey, { label: string; cls: string }> = {
   math: { label: "الرياضيات", cls: "bg-blue-500/12 text-blue-400 border-blue-400/25" },
-  physics: { label: "الفيزياء", cls: "bg-violet-500/12 text-violet-400 border-violet-400/25" },
+  physics: { label: "الفيزياء", cls: "bg-emerald-500/12 text-emerald-300 border-emerald-400/25" },
   chemistry: { label: "الكيمياء", cls: "bg-teal-500/12 text-teal-400 border-teal-400/25" },
   arabic: { label: "اللغة العربية", cls: "bg-rose-500/12 text-rose-400 border-rose-400/25" },
   english: { label: "اللغة الإنجليزية", cls: "bg-amber-500/12 text-amber-500 border-amber-400/25" },

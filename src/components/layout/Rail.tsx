@@ -15,12 +15,12 @@ export function Rail() {
   const itemCls = (active: boolean) =>
     `relative flex h-11 w-11 items-center justify-center rounded-2xl transition-all duration-150 ${
       active
-        ? "bg-accent/12 text-accent shadow-[inset_0_0_0_1px_rgba(99,102,241,0.25)]"
+        ? "bg-accent/12 text-accent shadow-[inset_0_0_0_1px_rgba(16,185,129,0.4)]"
         : "text-muted hover:bg-white/[0.04] hover:text-fg"
     }`;
 
   return (
-    <nav className="hidden w-[68px] shrink-0 flex-col items-center gap-2 border-e border-line bg-bg py-4 md:flex">
+    <nav className="hidden w-[64px] shrink-0 flex-col items-center gap-2 border-e border-line bg-bg py-4 md:flex lg:hidden">
       <Link href="/" title="الرسائل" className={itemCls(!inForum)}>
         <MessageSquare size={21} />
       </Link>

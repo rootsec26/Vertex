@@ -66,7 +66,7 @@ export function ForumView() {
           </div>
           <button
             onClick={() => setAsking(true)}
-            className="flex items-center gap-1.5 rounded-full bg-accent px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-accent/25 transition hover:bg-accent-strong"
+            className="flex items-center gap-1.5 rounded-full bg-accent px-4 py-2.5 text-sm font-semibold text-on-accent shadow-lg shadow-accent/25 transition hover:bg-accent-strong"
           >
             <Plus size={17} />
             سؤال جديد

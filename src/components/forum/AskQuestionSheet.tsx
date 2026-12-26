@@ -44,7 +44,7 @@ export function AskQuestionSheet({
         <button
           onClick={() => void submit()}
           disabled={!valid}
-          className="w-full rounded-xl bg-accent py-3 text-sm font-semibold text-white transition hover:bg-accent-strong disabled:opacity-40"
+          className="w-full rounded-xl bg-accent py-3 text-sm font-semibold text-on-accent transition hover:bg-accent-strong disabled:opacity-40"
         >
           {busy ? "جاري النشر…" : "نشر السؤال"}
         </button>

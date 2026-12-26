@@ -13,17 +13,17 @@ export function ChannelIcon({ channel, size = 48 }: { channel: Channel; size?: n
     if (peer) return <Avatar avatar={peer.avatar} name={peer.name} size={size} />;
   }
 
-  let bg = "linear-gradient(135deg,#6366F1,#4F46E5)";
+  let bg = "linear-gradient(135deg,#34D399,#059669)";
   let content: React.ReactNode = null;
   if (channel.icon === "chat") {
-    bg = "linear-gradient(135deg,#34D399,#059669)";
-    content = <MessagesSquare size={size * 0.46} />;
+    bg = "linear-gradient(135deg,#0F2E22,#0A1F19)";
+    content = <MessagesSquare size={size * 0.46} className="text-emerald-300" />;
   } else if (channel.icon === "megaphone") {
-    bg = "linear-gradient(135deg,#F59E0B,#EA580C)";
-    content = <Megaphone size={size * 0.46} />;
+    bg = "linear-gradient(135deg,#A7F3D0,#10B981)";
+    content = <Megaphone size={size * 0.46} className="text-emerald-950" />;
   } else if (channel.icon === "file") {
-    bg = "linear-gradient(135deg,#38BDF8,#2563EB)";
-    content = <FileText size={size * 0.46} />;
+    bg = "linear-gradient(135deg,#6EE7B7,#0D9488)";
+    content = <FileText size={size * 0.46} className="text-emerald-950" />;
   } else {
     content = (
       <span className="font-bold leading-none" style={{ fontSize: size * 0.46 }}>
@@ -35,7 +35,7 @@ export function ChannelIcon({ channel, size = 48 }: { channel: Channel; size?: n
   return (
     <span
       aria-hidden
-      className="inline-flex shrink-0 items-center justify-center text-white"
+      className="inline-flex shrink-0 items-center justify-center text-emerald-950"
       style={{
         width: size,
         height: size,

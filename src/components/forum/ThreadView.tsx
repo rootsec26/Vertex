@@ -200,7 +200,7 @@ export function ThreadView() {
             onClick={submit}
             disabled={!reply.trim()}
             aria-label="إرسال الإجابة"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-lg shadow-accent/30 transition hover:bg-accent-strong disabled:opacity-40 disabled:shadow-none"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent shadow-lg shadow-accent/30 transition hover:bg-accent-strong disabled:opacity-40 disabled:shadow-none"
           >
             <SendHorizontal size={20} className="-scale-x-100" />
           </button>

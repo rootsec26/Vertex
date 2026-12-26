@@ -296,7 +296,7 @@ export function ChatRoom() {
               <p className="text-sm font-semibold">انضم إلى الجروب عشان تشارك في الشات</p>
               <button
                 onClick={() => requestJoin(channel.id)}
-                className="rounded-full bg-accent px-6 py-2.5 text-sm font-bold text-white transition hover:brightness-110"
+                className="rounded-full bg-accent px-6 py-2.5 text-sm font-bold text-on-accent transition hover:brightness-110"
               >
                 طلب انضمام
               </button>

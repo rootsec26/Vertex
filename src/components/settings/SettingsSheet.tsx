@@ -94,7 +94,7 @@ export function SettingsSheet() {
             {notifPermission === "default" && (
               <button
                 onClick={requestNotifications}
-                className="mt-3 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-white transition hover:bg-accent-strong"
+                className="mt-3 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-on-accent transition hover:bg-accent-strong"
               >
                 السماح بالإشعارات
               </button>
@@ -118,7 +118,7 @@ export function SettingsSheet() {
             key={key}
             onClick={() => setTheme(key)}
             className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-medium transition ${
-              theme === key ? "bg-accent text-white shadow" : "text-muted hover:text-fg"
+              theme === key ? "bg-accent text-on-accent shadow" : "text-muted hover:text-fg"
             }`}
           >
             <Icon size={16} />

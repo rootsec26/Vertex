@@ -1,8 +1,8 @@
 "use client";
 
 import { MessageSquarePlus, Search, Settings, X } from "lucide-react";
+import { usePathname } from "next/navigation";
 import { useEffect, useRef } from "react";
-import { Logo } from "@/components/ui/Logo";
 import { UnreadBadge } from "@/components/ui/Badges";
 import { useApp } from "@/lib/store";
 import { ChannelRow } from "./ChannelRow";
@@ -11,8 +11,12 @@ import { InboxSection } from "./InboxSection";
 
 export function InboxPanel() {
   const { channels, forums, messages, query, setQuery, openSheet, dmRequests, getUser } = useApp();
+  const pathname = usePathname();
   const searchRef = useRef<HTMLInputElement>(null);
   const q = query.trim().toLowerCase();
+  // The TopBar already provides the single global search on the home dashboard (md+);
+  // keep this one only where the TopBar is absent (mobile, or non-home pages).
+  const searchCls = pathname === "/" ? "md:hidden" : "";
 
   // "/" focuses search from anywhere (Linear-style quick search).
   useEffect(() => {
@@ -53,8 +57,7 @@ export function InboxPanel() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="shrink-0 space-y-3 px-4 pb-3 pt-4 md:pt-5">
-        <div className="flex items-center justify-between">
-          <Logo size={34} />
+        <div className="flex items-center justify-end">
           <button
             onClick={() => openSheet("settings")}
             aria-label="الإعدادات"
@@ -63,7 +66,7 @@ export function InboxPanel() {
             <Settings size={21} />
           </button>
         </div>
-        <label className="flex items-center gap-2.5 rounded-2xl border border-line bg-elev/50 px-3.5 py-2 transition focus-within:border-accent/50 focus-within:ring-1 focus-within:ring-accent/30">
+        <label className={`${searchCls} flex items-center gap-2.5 rounded-full border border-white/10 bg-white/[0.04] px-4 py-2.5 backdrop-blur-xl transition focus-within:border-emerald-500/40 focus-within:bg-emerald-500/[0.06]`}>
           <Search size={17} className="shrink-0 text-muted" />
           <input
             ref={searchRef}

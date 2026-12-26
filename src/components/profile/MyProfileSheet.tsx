@@ -129,7 +129,7 @@ export function MyProfileSheet() {
       footer={
         <button
           onClick={save}
-          className="w-full rounded-xl bg-accent py-3 text-sm font-semibold text-white transition hover:bg-accent-strong"
+          className="w-full rounded-xl bg-accent py-3 text-sm font-semibold text-on-accent transition hover:bg-accent-strong"
         >
           حفظ التغييرات
         </button>
@@ -204,7 +204,7 @@ export function MyProfileSheet() {
               cooldownDays > 0 ||
               avail === "no"
             }
-            className="flex shrink-0 items-center gap-1.5 rounded-xl bg-accent px-4 py-3 text-xs font-bold text-white transition hover:bg-accent-strong disabled:opacity-40"
+            className="flex shrink-0 items-center gap-1.5 rounded-xl bg-accent px-4 py-3 text-xs font-bold text-on-accent transition hover:bg-accent-strong disabled:opacity-40"
           >
             {unameSaving && <Loader2 size={13} className="animate-spin" />}
             حفظ

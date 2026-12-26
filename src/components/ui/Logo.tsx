@@ -1,14 +1,17 @@
-/** Vertex brand mark: a geometric "V" vertex in an indigo gradient tile. */
+/** Vertex brand mark: a geometric "V" vertex on a glowing emerald tile. */
 export function LogoMark({ size = 32 }: { size?: number }) {
   return (
     <span
-      className="inline-flex shrink-0 items-center justify-center text-white"
+      className="inline-flex shrink-0 items-center justify-center"
       style={{
+        color: "#03130b",
         width: size,
         height: size,
         borderRadius: "30%",
-        background: "linear-gradient(135deg,#6366F1,#4F46E5 60%,#7C3AED)",
-        boxShadow: "inset 0 0 0 1.5px rgba(255,255,255,0.25), 0 6px 20px -6px rgba(99,102,241,0.7)",
+        background:
+          "linear-gradient(145deg,#6EE7B7 0%,#10B981 45%,#047857 100%)",
+        boxShadow:
+          "inset 0 1px 0 rgba(255,255,255,0.4), inset 0 0 0 1px rgba(255,255,255,0.18), 0 0 24px -4px rgba(16,185,129,0.55), 0 8px 24px -8px rgba(16,185,129,0.4)",
       }}
     >
       <svg width={size * 0.56} height={size * 0.56} viewBox="0 0 24 24" fill="none">
@@ -31,7 +34,7 @@ export function Logo({ size = 32 }: { size?: number }) {
       <LogoMark size={size} />
       <span
         dir="ltr"
-        className="text-lg font-bold tracking-tight"
+        className="text-lg font-bold tracking-tight text-fg"
         style={{ fontSize: size * 0.62 }}
       >
         Vertex

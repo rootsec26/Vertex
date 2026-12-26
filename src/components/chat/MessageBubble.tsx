@@ -147,7 +147,7 @@ export function MessageBubble({
           <div
             className={`min-w-0 rounded-2xl px-3.5 py-2 shadow-sm ${corner} ${
               own
-                ? "bg-accent-strong text-white"
+                ? "bg-bubble text-white"
                 : "border border-line bg-surface text-fg"
             } ${message.pinned ? "ring-1 ring-amber-400/50" : ""}`}
           >

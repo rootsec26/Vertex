@@ -74,7 +74,7 @@ export default function InstallPage() {
               <button
                 onClick={doInstall}
                 disabled={installing}
-                className="mt-8 flex w-full items-center justify-center gap-2 rounded-2xl bg-accent px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-accent/25 transition hover:bg-accent-strong disabled:opacity-60"
+                className="mt-8 flex w-full items-center justify-center gap-2 rounded-2xl bg-accent px-6 py-3.5 text-sm font-bold text-on-accent shadow-lg shadow-accent/25 transition hover:bg-accent-strong disabled:opacity-60"
               >
                 <Download size={18} />
                 {installing ? "جاري التحميل…" : "تثبيت التطبيق الآن"}
@@ -91,7 +91,7 @@ export default function InstallPage() {
               <PlatformCard
                 icon={<Smartphone size={22} />}
                 title="Android"
-                tint="bg-emerald-500/15 text-emerald-400"
+                tint="bg-zinc-400/15 text-zinc-300"
                 highlight={platform === "android"}
               >
                 {nativeReady ? (
@@ -110,7 +110,7 @@ export default function InstallPage() {
               <PlatformCard
                 icon={<Laptop size={22} />}
                 title="Windows / الكمبيوتر"
-                tint="bg-sky-500/15 text-sky-400"
+                tint="bg-zinc-400/15 text-zinc-300"
                 highlight={platform === "desktop"}
               >
                 {nativeReady ? (
@@ -132,7 +132,7 @@ export default function InstallPage() {
               <PlatformCard
                 icon={<MonitorSmartphone size={22} />}
                 title="iPhone / iPad"
-                tint="bg-violet-500/15 text-violet-400"
+                tint="bg-zinc-400/15 text-zinc-300"
                 highlight={platform === "ios"}
               >
                 <p className="mb-2 text-[11px] font-semibold text-amber-400">

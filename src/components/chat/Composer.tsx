@@ -110,7 +110,7 @@ export function Composer({
           onClick={send}
           disabled={!text.trim()}
           aria-label="إرسال"
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-md shadow-accent/25 transition-all duration-150 hover:bg-accent-strong active:scale-95 disabled:opacity-40 disabled:shadow-none"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent shadow-md shadow-accent/25 transition-all duration-150 hover:bg-accent-strong active:scale-95 disabled:opacity-40 disabled:shadow-none"
         >
           <SendHorizontal size={18} className="-scale-x-100" />
         </button>

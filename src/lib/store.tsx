@@ -569,7 +569,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     const meta = document.querySelector('meta[name="theme-color"]');
-    meta?.setAttribute("content", theme === "dark" ? "#0B0F17" : "#F4F6FB");
+    meta?.setAttribute("content", theme === "dark" ? "#06080B" : "#F4F5F7");
   }, [theme]);
 
   const notify = useCallback((msg: string) => {

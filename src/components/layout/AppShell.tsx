@@ -11,7 +11,9 @@ import { LogoMark } from "@/components/ui/Logo";
 import { useApp } from "@/lib/store";
 import { BottomNav } from "./BottomNav";
 import { Rail } from "./Rail";
+import { Sidebar } from "./Sidebar";
 import { Toast } from "./Toast";
+import { TopBar } from "./TopBar";
 
 export function AppShell({ children }: { children: ReactNode }) {
   const { ready, authed, sheet, profileId } = useApp();
@@ -39,21 +41,25 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <div className="flex h-dvh flex-col bg-bg md:flex-row">
       <Rail />
-      <div className="flex min-h-0 flex-1">
-        <aside
-          className={`min-h-0 w-full flex-col border-line bg-side md:w-[360px] md:shrink-0 md:border-e lg:w-[400px] ${
-            isHome ? "flex" : "hidden md:flex"
-          }`}
-        >
-          <InboxPanel />
-        </aside>
-        <main
-          className={`min-h-0 min-w-0 flex-1 flex-col bg-bg ${
-            isHome ? "hidden md:flex" : "flex"
-          }`}
-        >
-          {children}
-        </main>
+      <Sidebar />
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {isHome && <TopBar />}
+        <div className="flex min-h-0 flex-1">
+          <aside
+            className={`min-h-0 w-full flex-col border-line bg-side/80 backdrop-blur-xl md:w-[340px] md:shrink-0 md:border-e lg:w-[380px] xl:w-[400px] ${
+              isHome ? "flex" : "hidden md:flex"
+            }`}
+          >
+            <InboxPanel />
+          </aside>
+          <main
+            className={`min-h-0 min-w-0 flex-1 flex-col bg-bg ${
+              isHome ? "hidden md:flex" : "flex"
+            }`}
+          >
+            {children}
+          </main>
+        </div>
       </div>
       {showBottomNav && <BottomNav />}
 
