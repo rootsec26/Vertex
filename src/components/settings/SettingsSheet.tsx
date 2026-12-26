@@ -12,10 +12,16 @@ import {
   Volume2,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Avatar } from "@/components/ui/Avatar";
 import { Sheet } from "@/components/ui/Sheet";
 import { Toggle } from "@/components/ui/Toggle";
+import {
+  disablePushNotifications,
+  enablePushNotifications,
+  hasPushSubscription,
+  isPushSupported,
+} from "@/lib/pushNotifications";
 import { useApp } from "@/lib/store";
 
 export function SettingsSheet() {
@@ -28,10 +34,31 @@ export function SettingsSheet() {
     theme,
     setTheme,
     notifPermission,
-    requestNotifications,
     logout,
   } = useApp();
   const router = useRouter();
+  const [pushOn, setPushOn] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+
+  useEffect(() => {
+    if (!isPushSupported()) return;
+    void hasPushSubscription().then(setPushOn);
+  }, []);
+
+  const togglePush = async () => {
+    setPushBusy(true);
+    try {
+      if (pushOn) {
+        await disablePushNotifications();
+        setPushOn(false);
+      } else {
+        const res = await enablePushNotifications();
+        setPushOn(res.ok);
+      }
+    } finally {
+      setPushBusy(false);
+    }
+  };
 
   return (
     <Sheet title="الإعدادات والإشعارات" onClose={closeSheet}>
@@ -72,31 +99,47 @@ export function SettingsSheet() {
         <Row icon={<Volume2 size={18} />} title="صوت الإشعارات" desc="تنبيه صوتي عند وصول رسالة جديدة">
           <Toggle checked={soundOn} onChange={setSoundOn} label="صوت الإشعارات" />
         </Row>
+        <Row
+          icon={<BellRing size={18} />}
+          title="إشعارات الجهاز"
+          desc="إشعارات فورية حتى والتطبيق مغلق — على Android وWindows وiPhone"
+        >
+          <span className={pushBusy || !isPushSupported() ? "pointer-events-none opacity-50" : ""}>
+            <Toggle
+              checked={pushOn}
+              onChange={() => void togglePush()}
+              label="إشعارات الجهاز"
+            />
+          </span>
+        </Row>
       </div>
 
       <div className="mt-3 rounded-2xl border border-line bg-elev/40 p-4">
         <div className="flex items-start gap-3">
           <span
             className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
-              notifPermission === "granted" ? "bg-ok/15 text-ok" : "bg-accent/15 text-accent"
+              pushOn ? "bg-ok/15 text-ok" : "bg-accent/15 text-accent"
             }`}
           >
-            {notifPermission === "granted" ? <BellRing size={19} /> : <Bell size={19} />}
+            {pushOn ? <BellRing size={19} /> : <Bell size={19} />}
           </span>
           <div className="min-w-0 flex-1">
-            <div className="text-sm font-semibold">إشعارات المتصفح</div>
+            <div className="text-sm font-semibold">إشعارات Web Push</div>
             <p className="mt-0.5 text-xs leading-5 text-muted">
-              {notifPermission === "granted" && "مفعّلة. سنُنبّهك بالرسائل المهمة والإجابات الجديدة."}
-              {notifPermission === "default" && "فعّل الإشعارات لتصلك الإعلانات والردود حتى والتطبيق مغلق."}
-              {notifPermission === "denied" && "تم حظر الإشعارات. يمكنك السماح بها من إعدادات المتصفح للموقع."}
-              {notifPermission === "unsupported" && "متصفحك لا يدعم إشعارات الويب."}
+              {pushOn && "مفعّلة على هذا الجهاز. هيوصلك إشعار فوري حتى لو التطبيق مقفول."}
+              {!pushOn && notifPermission === "denied" &&
+                "إشعارات المتصفح محظورة — فعّلها من إعدادات المتصفح أو إعدادات iOS للتطبيق المثبّت."}
+              {!pushOn && notifPermission !== "denied" &&
+                "فعّل الإشعارات لتصلك الرسائل والردود والإعلانات حتى والتطبيق مغلق تماماً."}
+              {!isPushSupported() && "متصفحك لا يدعم إشعارات الويب — ثبّت التطبيق كـ PWA أولاً."}
             </p>
-            {notifPermission === "default" && (
+            {!pushOn && isPushSupported() && (
               <button
-                onClick={requestNotifications}
-                className="mt-3 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-on-accent transition hover:bg-accent-strong"
+                onClick={() => void togglePush()}
+                disabled={pushBusy}
+                className="mt-3 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-on-accent transition hover:bg-accent-strong disabled:opacity-50"
               >
-                السماح بالإشعارات
+                {pushBusy ? "جارٍ التفعيل..." : "تفعيل إشعارات الجهاز"}
               </button>
             )}
           </div>

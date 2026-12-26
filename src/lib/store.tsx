@@ -55,7 +55,9 @@ import {
   outboxAdd,
   outboxAll,
   outboxRemove,
+  type OutboxPush,
 } from "./offlineCache";
+import { dispatchPush } from "./pushNotifications";
 import { vertexMonitor } from "./vertexMonitor";
 import type {
   AvatarPreset,
@@ -1324,6 +1326,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
             dropPending();
             continue;
           }
+          if (item.push) {
+            dispatchPush({
+              ...item.push,
+              excludeUserId: authUserRef.current?.id,
+            });
+          }
           await outboxRemove(item.id);
         } catch (e) {
           if (isOffline()) break;
@@ -1350,6 +1358,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
     window.addEventListener("online", onOnline);
     return () => window.removeEventListener("online", onOnline);
   }, [flushOutbox]);
+
+  /** Best-effort Web Push dispatch — never blocks or breaks the send flow. */
+  const pushNotify = useCallback(
+    (input: {
+      userIds?: string[];
+      broadcast?: boolean;
+      title: string;
+      body: string;
+      url: string;
+      tag?: string;
+    }) => {
+      const ids = [...new Set(input.userIds ?? [])].filter(
+        (id) => id && id !== meId && UUID_RE.test(id),
+      );
+      if (!input.broadcast && !ids.length) return;
+      dispatchPush({ ...input, userIds: ids, excludeUserId: meId });
+    },
+    [meId],
+  );
 
   // Supabase auth bootstrap + session tracking.
   useEffect(() => {
@@ -1701,6 +1728,45 @@ export function AppProvider({ children }: { children: ReactNode }) {
       // Queue locally (⏳) — flushed automatically when connectivity returns.
       const enqueue = () => {
         const clientId = newClientId();
+        // Recipients are resolved now (while we still have local state) and
+        // stored on the outbox item so the flush can push-notify them later.
+        let push: OutboxPush | undefined;
+        if (dmConv) {
+          const pid = dmConvRef.current.get(channelId)?.partner_id;
+          if (pid) {
+            push = {
+              userIds: [pid],
+              title: "رسالة خاصة جديدة",
+              body: text.slice(0, 140),
+              url: `/chat/${channelId}`,
+              tag: `dm-${channelId}`,
+            };
+          }
+        } else {
+          const ch = channels.find((c) => c.id === channelId);
+          if (ch?.kind === "official") {
+            push = {
+              broadcast: true,
+              title: "إعلان رسمي جديد",
+              body: text.slice(0, 140),
+              url: `/chat/${channelId}`,
+              tag: `official-${channelId}`,
+            };
+          } else if (replyTo) {
+            const orig = Object.values(messages)
+              .flat()
+              .find((m) => m.id === replyTo);
+            if (orig?.authorId) {
+              push = {
+                userIds: [orig.authorId],
+                title: "رد على رسالتك",
+                body: text.slice(0, 140),
+                url: `/chat/${channelId}`,
+                tag: `reply-${replyTo}`,
+              };
+            }
+          }
+        }
         const pendingMsg: Message = {
           id: `pending-${clientId}`,
           authorId: meId,
@@ -1721,6 +1787,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           text,
           replyTo,
           createdAt: new Date().toISOString(),
+          push,
         });
         notify("أنت غير متصل — الرسالة هتتبعت تلقائياً عند عودة الإنترنت 📶");
       };
@@ -1764,6 +1831,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
               if (arr.some((m) => m.id === msg.id)) return prev;
               return { ...prev, [channelId]: [...arr, msg] };
             });
+            const partnerId = dmConvRef.current.get(channelId)?.partner_id;
+            if (partnerId) {
+              pushNotify({
+                userIds: [partnerId],
+                title: "رسالة خاصة جديدة",
+                body: text.slice(0, 140),
+                url: `/chat/${channelId}`,
+                tag: `dm-${channelId}`,
+              });
+            }
           } catch {
             if (isOffline()) enqueue();
             else notify("تعذر إرسال الرسالة، حاول مرة أخرى");
@@ -1794,6 +1871,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
             if (arr.some((m) => m.id === msg.id)) return prev;
             return { ...prev, [slug]: [...arr, msg] };
           });
+          const ch = channels.find((c) => c.id === slug);
+          if (ch?.kind === "official") {
+            pushNotify({
+              broadcast: true,
+              title: "إعلان رسمي جديد",
+              body: text.slice(0, 140),
+              url: `/chat/${slug}`,
+              tag: `official-${slug}`,
+            });
+          } else if (replyTo) {
+            const orig = Object.values(messages)
+              .flat()
+              .find((m) => m.id === replyTo);
+            if (orig?.authorId) {
+              pushNotify({
+                userIds: [orig.authorId],
+                title: "رد على رسالتك",
+                body: text.slice(0, 140),
+                url: `/chat/${slug}`,
+                tag: `reply-${replyTo}`,
+              });
+            }
+          }
         } catch (e) {
           if (isOffline()) {
             enqueue();

@@ -11,6 +11,7 @@ import { LogoMark } from "@/components/ui/Logo";
 import { useApp } from "@/lib/store";
 import { BottomNav } from "./BottomNav";
 import { ConnectionBanner } from "./ConnectionBanner";
+import { PushOptInBanner } from "./PushOptInBanner";
 import { Rail } from "./Rail";
 import { Sidebar } from "./Sidebar";
 import { Toast } from "./Toast";
@@ -64,6 +65,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </div>
       {showBottomNav && <BottomNav />}
       <ConnectionBanner />
+      <PushOptInBanner />
 
       {sheet === "settings" && <SettingsSheet />}
       {sheet === "myProfile" && <MyProfileSheet />}

@@ -102,3 +102,49 @@ self.addEventListener("fetch", (e) => {
     ),
   );
 });
+
+/* ------------------------- Web Push handlers ------------------------ */
+
+self.addEventListener("push", (e) => {
+  let data = {};
+  try {
+    data = e.data ? e.data.json() : {};
+  } catch {
+    try {
+      data = { body: e.data ? e.data.text() : "" };
+    } catch {
+      data = {};
+    }
+  }
+  const title = data.title || "Vertex";
+  e.waitUntil(
+    self.registration.showNotification(title, {
+      body: data.body || "",
+      icon: "/icon-192.png",
+      badge: "/icon-192.png",
+      tag: data.tag || "vertex",
+      renotify: true,
+      dir: "rtl",
+      lang: "ar",
+      data: { url: data.url || "/" },
+    }),
+  );
+});
+
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const target = e.notification.data?.url || "/";
+  e.waitUntil(
+    clients
+      .matchAll({ type: "window", includeUncontrolled: true })
+      .then((list) => {
+        for (const client of list) {
+          if ("focus" in client) {
+            if ("navigate" in client) client.navigate(target);
+            return client.focus();
+          }
+        }
+        return clients.openWindow(target);
+      }),
+  );
+});

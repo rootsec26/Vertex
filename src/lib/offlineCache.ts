@@ -81,6 +81,15 @@ export async function offlineDel(key: string): Promise<void> {
 
 /* ----------------------------- outbox ----------------------------- */
 
+export interface OutboxPush {
+  userIds?: string[];
+  broadcast?: boolean;
+  title: string;
+  body: string;
+  url: string;
+  tag?: string;
+}
+
 export interface OutboxItem {
   /** client-generated id; also used to tag the pending UI message */
   id: string;
@@ -92,6 +101,8 @@ export interface OutboxItem {
   text: string;
   replyTo?: string;
   createdAt: string;
+  /** push notification to dispatch for recipients once the send succeeds */
+  push?: OutboxPush;
 }
 
 export async function outboxAdd(item: OutboxItem): Promise<void> {
