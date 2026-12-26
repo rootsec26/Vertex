@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, Ban, Bell, BellOff, Info, Lock, MoreHorizontal, Search, UserPlus, X } from "lucide-react";
+import { ArrowRight, Ban, Bell, BellOff, Info, Lock, MoreHorizontal, RefreshCw, Search, TriangleAlert, UserPlus, X } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -15,7 +15,7 @@ import { MessageBubble } from "./MessageBubble";
 
 export function ChatRoom() {
   const { id } = useParams<{ id: string }>();
-  const { getChannel, messages, toggleMute, markRead, sendMessage, getUser, openProfile, notify, me, canModerate, openCommunityChannel, openDmChannel, requestJoin, dmConversations, acceptRequest, declineRequest, blockDm } =
+  const { getChannel, messages, toggleMute, markRead, sendMessage, getUser, openProfile, notify, me, canModerate, openCommunityChannel, openDmChannel, requestJoin, dmConversations, acceptRequest, declineRequest, blockDm, messageErrors, retryChannelMessages } =
     useApp();
   const channel = getChannel(id);
   const list = channel ? (messages[channel.id] ?? []) : [];
@@ -76,6 +76,7 @@ export function ChatRoom() {
     ? list.filter((m) => !m.deleted && m.text.toLowerCase().includes(cq.toLowerCase()))
     : list;
   const messagesLoaded = messages[channel.id] !== undefined;
+  const loadError = messageErrors[channel.id];
   const needsJoin =
     !peer &&
     channel.kind !== "official" &&
@@ -225,7 +226,31 @@ export function ChatRoom() {
               اليوم
             </span>
           </div>
-          {!messagesLoaded && !cq && <MessageSkeletons />}
+          {!messagesLoaded && !cq && loadError && (
+            <div className="flex flex-col items-center gap-3 py-16 text-center">
+              <span className="flex h-12 w-12 items-center justify-center rounded-full bg-amber-500/10 text-amber-400">
+                <TriangleAlert size={22} />
+              </span>
+              <p className="text-sm font-semibold">
+                {loadError === "not_found" ? "المحادثة غير متاحة" : "تعذر تحميل الرسائل"}
+              </p>
+              <p className="max-w-xs text-xs text-muted">
+                {loadError === "not_found"
+                  ? "تأكد من الرابط أو إنك عضو في الجروب"
+                  : "مشكلة مؤقتة في الاتصال — جرب تاني"}
+              </p>
+              {loadError !== "not_found" && (
+                <button
+                  onClick={() => retryChannelMessages(channel.id)}
+                  className="flex items-center gap-2 rounded-full bg-accent px-5 py-2 text-sm font-bold text-on-accent shadow-md shadow-accent/25 transition hover:bg-accent-strong"
+                >
+                  <RefreshCw size={15} />
+                  إعادة المحاولة
+                </button>
+              )}
+            </div>
+          )}
+          {!messagesLoaded && !cq && !loadError && <MessageSkeletons />}
           {messagesLoaded && visibleList.length === 0 && (
             <p className="py-16 text-center text-sm text-muted">
               {cq ? "مفيش نتائج مطابقة للبحث" : "ابدأ المحادثة بأول رسالة 👋"}

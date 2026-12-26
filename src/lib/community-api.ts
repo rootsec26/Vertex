@@ -78,9 +78,29 @@ export class CommunityApiError extends Error {
   }
 }
 
+/** Edge calls must never hang the UI — race every invoke against a timeout. */
+const GATEWAY_TIMEOUT_MS = 25_000;
+
 async function invokeGateway<T>(body: Record<string, unknown>): Promise<T> {
   const sb = getSupabase();
-  const { data, error } = await sb.functions.invoke("community-messages", { body });
+  const action = (body as { action?: string }).action ?? "?";
+  let data: unknown;
+  let error: { message?: string; context?: unknown } | null = null;
+  try {
+    const result = await Promise.race([
+      sb.functions.invoke("community-messages", { body }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("gateway_timeout")), GATEWAY_TIMEOUT_MS),
+      ),
+    ]);
+    data = result.data;
+    error = result.error;
+  } catch (e) {
+    vertexMonitor.error(`community-messages ${action}: ${(e as Error).message ?? e}`, {
+      meta: { gateway_action: action },
+    });
+    throw new CommunityApiError("unknown", "network");
+  }
   if (error) {
     vertexMonitor.error(`community-messages ${(body as { action?: string }).action ?? "?"}: ${error.message}`, {
       meta: { gateway_action: (body as { action?: string }).action },

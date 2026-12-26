@@ -162,6 +162,10 @@ interface AppCtx {
   ) => Promise<boolean>;
   /** cast/replace a vote on a poll (optimistic + realtime resync) */
   votePoll: (pollId: string, optionIndex: number) => void;
+  /** per-channel message load failures ("load_failed" | "not_found") */
+  messageErrors: Record<string, string>;
+  /** clear the error and re-run the channel's message load */
+  retryChannelMessages: (channelId: string) => void;
   /** author/staff: mark a thread solved or reopen it */
   toggleThreadSolved: (threadId: string) => void;
 
@@ -604,6 +608,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   >([]);
   const [dmConvs, setDmConvs] = useState<DmConvRow[]>([]);
   const dmConvRef = useRef<Map<string, DmConvRow>>(new Map());
+  /** channelId -> load failure (drives the error+retry UI instead of skeletons) */
+  const [messageErrors, setMessageErrors] = useState<Record<string, string>>({});
+  /** true once loadCommunity finished (success or failure) — gates pending opens */
+  const [communityReady, setCommunityReady] = useState(false);
+  const pendingOpensRef = useRef<Set<string>>(new Set());
+  const pendingDmOpensRef = useRef<Set<string>>(new Set());
   const [soundOn, setSoundOnState] = useState(true);
   const [theme, setThemeState] = useState<Theme>("dark");
   const [notifPermission, setNotifPermission] = useState<NotifPermission>("default");
@@ -918,20 +928,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
       for (const e of entries) {
         const ch = groupToChannel(e);
         if (!ch) continue;
-        const rows = await communityListMessages(e.group.id);
-        if (!rows.length) {
-          msgs[ch.id] = [];
-          continue;
+        try {
+          const rows = await communityListMessages(e.group.id);
+          if (!rows.length) {
+            msgs[ch.id] = [];
+            continue;
+          }
+          // Gateway returns oldest-first already.
+          const reactions = await fetchReactions(rows.map((r) => r.id));
+          const mapped: Message[] = [];
+          for (const r of rows) {
+            authors.set(r.sender_id, userFromMessageRow(r));
+            mapped.push(rowToUiMessage(r, reactions[r.id]));
+          }
+          msgs[ch.id] = mapped;
+          loadedGroupsRef.current.add(ch.id);
+        } catch (err) {
+          // One unreachable group must not starve the rest — flag it so the
+          // chat view can show a retry state instead of an endless skeleton.
+          vertexMonitor.error(`loadCommunity messages ${ch.id}: ${(err as Error)?.message ?? err}`, {
+            meta: { slug: ch.id },
+          });
+          setMessageErrors((prev) => ({ ...prev, [ch.id]: "load_failed" }));
         }
-        // Gateway returns oldest-first already.
-        const reactions = await fetchReactions(rows.map((r) => r.id));
-        const mapped: Message[] = [];
-        for (const r of rows) {
-          authors.set(r.sender_id, userFromMessageRow(r));
-          mapped.push(rowToUiMessage(r, reactions[r.id]));
-        }
-        msgs[ch.id] = mapped;
-        loadedGroupsRef.current.add(ch.id);
       }
 
       setUsers((prev) => {
@@ -951,6 +970,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setMessages((prev) => ({ ...prev, ...msgs }));
     } catch {
       /* community RPCs unavailable — stay on mock DMs */
+    } finally {
+      // However this ends, pending channel opens can now resolve their ids.
+      setCommunityReady(true);
     }
   }, [fetchReactions, rowToUiMessage, refreshThreads]);
 
@@ -1085,6 +1107,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [fetchReactions, getCommunityRows, handleThreadMessage, rowToUiMessage],
   );
 
+  const setMessageError = useCallback((channelId: string, code?: string) => {
+    setMessageErrors((prev) => {
+      if (code === undefined) {
+        if (!(channelId in prev)) return prev;
+        const next = { ...prev };
+        delete next[channelId];
+        return next;
+      }
+      if (prev[channelId] === code) return prev;
+      return { ...prev, [channelId]: code };
+    });
+  }, []);
+
   /** Load polls + votes for one community group into `polls` (keyed by message id). */
   const fetchPollsForGroup = useCallback(async (groupId: string) => {
     try {
@@ -1175,12 +1210,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
         for (const id of authors.keys()) knownUserIds.current.add(id);
         setMessages((prev) => ({ ...prev, [slug]: mapped }));
         loadedGroupsRef.current.add(slug);
+        setMessageError(slug);
         void fetchPollsForGroup(groupId);
-      } catch {
-        /* gateway unreachable — keep whatever we have */
+      } catch (e) {
+        vertexMonitor.error(`loadGroupMessages ${slug}: ${(e as Error)?.message ?? e}`, {
+          meta: { slug },
+        });
+        setMessageError(slug, "load_failed");
       }
     },
-    [fetchReactions, fetchPollsForGroup, rowToUiMessage],
+    [fetchReactions, fetchPollsForGroup, rowToUiMessage, setMessageError],
   );
 
   /**
@@ -1191,11 +1230,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const openCommunityChannel = useCallback(
     (slug: string) => {
       const groupId = groupIdBySlugRef.current.get(slug);
-      if (!groupId || !authUserRef.current) return;
+      if (!authUserRef.current || (!groupId && !communityReady)) {
+        // Session/community list still loading — retry once it settles.
+        pendingOpensRef.current.add(slug);
+        return;
+      }
+      if (!groupId) {
+        // Community data settled and the slug still isn't known — the group
+        // list RPC likely failed; treat as retry-able rather than "not found".
+        vertexMonitor.error(`openCommunityChannel: unknown slug ${slug}`);
+        setMessageError(slug, "load_failed");
+        return;
+      }
+      pendingOpensRef.current.delete(slug);
       void (async () => {
         try {
           const state = await communityGroupState(slug);
-          if (!state?.group) return;
+          if (!state?.group) {
+            vertexMonitor.error(`openCommunityChannel: no group for ${slug}`);
+            setMessageError(slug, "not_found");
+            return;
+          }
           const m = state.membership ?? null;
           const status = (state.join_status ?? "none") as Channel["memberStatus"];
           const canSend = m ? m.can_send : state.group.kind !== "announcements";
@@ -1212,15 +1267,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 : c,
             ),
           );
-          if (status === "member" && !loadedGroupsRef.current.has(slug)) {
-            await loadGroupMessages(groupId, slug);
+          if (status === "member") {
+            if (!loadedGroupsRef.current.has(slug)) {
+              await loadGroupMessages(groupId, slug);
+            }
+          } else {
+            // Non-members see the join card — still resolve the message list
+            // key so the skeleton doesn't hang behind it.
+            setMessages((prev) =>
+              prev[slug] !== undefined ? prev : { ...prev, [slug]: [] },
+            );
           }
-        } catch {
-          /* state unavailable — channel keeps its loaded permissions */
+        } catch (e) {
+          vertexMonitor.error(`openCommunityChannel ${slug}: ${(e as Error)?.message ?? e}`, {
+            meta: { slug },
+          });
+          setMessageError(slug, "load_failed");
         }
       })();
     },
-    [loadGroupMessages],
+    [loadGroupMessages, communityReady, setMessageError],
   );
 
   /** Request membership for a platform/batch group (approval flow). */
@@ -1292,21 +1358,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
   /** Open a DM conversation: fetch messages, partner, status; mark read. */
   const openDmChannel = useCallback(
     (convId: string) => {
-      if (!authUserRef.current) return;
+      if (!authUserRef.current) {
+        pendingDmOpensRef.current.add(convId);
+        return;
+      }
       void (async () => {
         // Conv list may still be loading — fetch it once if unknown.
         if (!dmConvRef.current.has(convId)) await loadDm();
         const conv = dmConvRef.current.get(convId);
-        if (!conv) return;
+        if (!conv) {
+          vertexMonitor.error(`openDmChannel: unknown conversation ${convId}`);
+          setMessageError(convId, "not_found");
+          return;
+        }
+        pendingDmOpensRef.current.delete(convId);
         try {
           const sb = getSupabase();
           const { data, error } = await sb.rpc("dm_get_messages", {
             p_conversation_id: convId,
           });
-          if (error || !data?.success) return;
+          if (error || !data?.success) {
+            vertexMonitor.error(
+              `openDmChannel ${convId}: ${error?.message ?? "dm_get_messages failed"}`,
+            );
+            setMessageError(convId, "load_failed");
+            return;
+          }
           const rows = (data.messages ?? []) as DmMessageRow[];
           const mapped: Message[] = rows.map(dmRowToUiMessage);
           setMessages((prev) => ({ ...prev, [convId]: mapped }));
+          setMessageError(convId);
           const status = (data.status as string) ?? conv.status;
           if (status !== conv.status) {
             setDmConvs((prev) =>
@@ -1321,13 +1402,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
           setChannels((prev) =>
             prev.map((c) => (c.id === convId ? { ...c, unread: 0 } : c)),
           );
-        } catch {
-          /* keep current messages */
+        } catch (e) {
+          vertexMonitor.error(`openDmChannel ${convId}: ${(e as Error)?.message ?? e}`);
+          setMessageError(convId, "load_failed");
         }
       })();
     },
-    [loadDm],
+    [loadDm, setMessageError],
   );
+
+  // Flush channel opens that fired before session/community data was ready.
+  useEffect(() => {
+    if (!communityReady) return;
+    const pending = [...pendingOpensRef.current];
+    pendingOpensRef.current.clear();
+    for (const slug of pending) openCommunityChannel(slug);
+    const pendingDm = [...pendingDmOpensRef.current];
+    pendingDmOpensRef.current.clear();
+    for (const id of pendingDm) openDmChannel(id);
+  }, [communityReady, openCommunityChannel, openDmChannel]);
 
   /** Restore the last-known snapshot from IndexedDB for instant offline paint. */
   const hydrateOffline = useCallback(async (userId: string) => {
@@ -1563,6 +1656,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setForumGroups([]);
         forumGroupsRef.current = [];
         setForums([]);
+        setMessageErrors({});
+        setCommunityReady(false);
+        pendingOpensRef.current.clear();
+        pendingDmOpensRef.current.clear();
         return;
       }
       void (async () => {
@@ -2467,6 +2564,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     threads,
     threadMessages: threadMsgs,
     polls,
+    messageErrors,
+    retryChannelMessages: (channelId) => {
+      setMessageError(channelId);
+      const ch = channels.find((c) => c.id === channelId);
+      if (ch?.kind === "dm") openDmChannel(channelId);
+      else openCommunityChannel(channelId);
+    },
     openThread,
     createPoll: async (channelId, q) => {
       const groupId = groupIdBySlugRef.current.get(channelId);
