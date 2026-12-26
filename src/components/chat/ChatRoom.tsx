@@ -76,7 +76,7 @@ export function ChatRoom() {
     ? list.filter((m) => !m.deleted && m.text.toLowerCase().includes(cq.toLowerCase()))
     : list;
   const messagesLoaded = messages[channel.id] !== undefined;
-  const loadError = messageErrors[channel.id];
+  const loadError = messageErrors?.[channel.id];
   const needsJoin =
     !peer &&
     channel.kind !== "official" &&
