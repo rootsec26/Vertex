@@ -208,8 +208,6 @@ const Ctx = createContext<AppCtx | null>(null);
 
 const LS = { theme: "vertex.theme", sound: "vertex.sound" };
 
-const SEMESTER_AR = ["", "الأول", "الثاني", "الثالث"];
-
 /** Row shape we read from public.profiles (real platform schema — see SUPABASE.md note). */
 interface ProfileRow {
   id: string;
@@ -217,25 +215,10 @@ interface ProfileRow {
   full_name: string | null;
   display_name: string | null;
   level: number | null;
-  semester: number | null;
+  academic_level: string | null;
+  academic_year: string | null;
   is_moderator?: boolean | null;
   last_username_changed_at?: string | null;
-  // PostgREST may return embeds as arrays or objects depending on the relation.
-  departments:
-    | {
-        name: string | null;
-        academic_levels: { name: string | null }[] | { name: string | null } | null;
-      }[]
-    | {
-        name: string | null;
-        academic_levels: { name: string | null }[] | { name: string | null } | null;
-      }
-    | null;
-}
-
-function first<T>(v: T[] | T | null | undefined): T | null {
-  if (Array.isArray(v)) return v[0] ?? null;
-  return v ?? null;
 }
 
 const UUID_RE =
@@ -580,12 +563,9 @@ function userFromProfile(
   adminRole: string | null,
   authUser: AuthUser,
 ): User {
-  const dept = first(row.departments);
-  const academicLevel = first(dept?.academic_levels);
   const parts: string[] = [];
-  if (academicLevel?.name) parts.push(academicLevel.name);
-  if (dept?.name) parts.push(dept.name);
-  if (row.semester && SEMESTER_AR[row.semester]) parts.push(`الفصل ${SEMESTER_AR[row.semester]}`);
+  if (row.academic_level) parts.push(row.academic_level);
+  if (row.academic_year) parts.push(row.academic_year);
   if (parts.length === 0 && row.level) parts.push(`المستوى ${row.level}`);
 
   const meta = (authUser.user_metadata ?? {}) as Record<string, string | undefined>;
@@ -710,7 +690,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const { data: row, error } = await sb
           .from("profiles")
           .select(
-            "id, username, full_name, display_name, level, semester, is_moderator, last_username_changed_at, departments(name, academic_levels(name))",
+            "id, username, full_name, display_name, level, academic_level, academic_year, is_moderator, last_username_changed_at",
           )
           .eq("id", authUser.id)
           .maybeSingle();

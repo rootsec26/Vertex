@@ -3,6 +3,13 @@
  * cache-first for hashed static assets, fonts and icons.
  * Never caches Supabase/API traffic or non-GET requests. */
 const CACHE = "vertex-v2";
+
+/** Last-resort Response so respondWith never resolves to undefined. */
+function offlineResponse() {
+  return caches
+    .match("/")
+    .then((r) => r || new Response("Offline", { status: 503, statusText: "Offline" }));
+}
 const PRECACHE = [
   "/",
   "/install",
@@ -55,7 +62,7 @@ self.addEventListener("fetch", (e) => {
           }
           return res;
         })
-        .catch(() => caches.match(req).then((r) => r || caches.match("/"))),
+        .catch(() => caches.match(req).then((r) => r || offlineResponse())),
     );
     return;
   }
@@ -72,13 +79,15 @@ self.addEventListener("fetch", (e) => {
       caches.match(req).then(
         (hit) =>
           hit ||
-          fetch(req).then((res) => {
-            if (res.ok) {
-              const copy = res.clone();
-              caches.open(CACHE).then((c) => c.put(req, copy));
-            }
-            return res;
-          }),
+          fetch(req)
+            .then((res) => {
+              if (res.ok) {
+                const copy = res.clone();
+                caches.open(CACHE).then((c) => c.put(req, copy));
+              }
+              return res;
+            })
+            .catch(() => offlineResponse()),
       ),
     );
     return;
@@ -96,7 +105,7 @@ self.addEventListener("fetch", (e) => {
             }
             return res;
           })
-          .catch(() => hit);
+          .catch(() => hit || offlineResponse());
         return hit || fetched;
       },
     ),
