@@ -1,0 +1,2069 @@
+"use client";
+
+/**
+ * Vertex app store.
+ *
+ * Everything the UI reads/writes goes through this context. For the Supabase
+ * integration, replace the in-memory mock state with:
+ *   - supabase.auth            -> login / logout / me
+ *   - supabase.from(...)       -> initial loads (channels, messages, questions)
+ *   - supabase.channel(...)    -> Realtime subscriptions on `messages` / `answers`
+ * The component tree does not need to change. See SUPABASE.md.
+ */
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import type { Session, SupabaseClient, User as AuthUser } from "@supabase/supabase-js";
+import {
+  CHANNELS,
+  ME_ID,
+  MESSAGES,
+  USERS,
+} from "./mock-data";
+import { AVATAR_GRADIENTS, MODERATION_ROLES } from "./constants";
+import { getSupabase } from "./supabase";
+import {
+  COMMUNITY_ERROR_MESSAGES,
+  CommunityApiError,
+  communityCreateThread,
+  communityEditMessage,
+  communityGetMessagesByIds,
+  communityGetThreadMessages,
+  communityListMessages,
+  communityListThreads,
+  communitySendMessage,
+  communitySolveThread,
+  communityGroupState,
+  type CommunityGatewayMessage,
+  type CommunityThread,
+} from "./community-api";
+import { messageTime } from "./utils";
+import { vertexMonitor } from "./vertexMonitor";
+import type {
+  AvatarPreset,
+  Channel,
+  DmRequest,
+  Forum,
+  Message,
+  Question,
+  StatusKey,
+  User,
+} from "./types";
+
+export type Theme = "dark" | "light";
+export type SheetKind = "settings" | "myProfile" | "invite" | null;
+export type NotifPermission = "default" | "granted" | "denied" | "unsupported";
+
+interface AppCtx {
+  ready: boolean;
+  authed: boolean;
+  /** Supabase auth session / user (null when signed out) */
+  session: Session | null;
+  authUser: AuthUser | null;
+  /** true when signed in but no row exists in public.profiles yet */
+  profileMissing: boolean;
+  login: () => void;
+  logout: () => void;
+
+  me: User;
+  getUser: (id: string) => User | undefined;
+  getUserByUsername: (username: string) => User | undefined;
+  updateMyProfile: (patch: {
+    bio: string;
+    status: StatusKey | null;
+    avatar: AvatarPreset;
+  }) => void;
+  /** live availability check via is_username_available RPC (null = unknown) */
+  isUsernameAvailable: (name: string) => Promise<boolean | null>;
+  /** save @username via set_my_username RPC (7-day cooldown + similarity rules) */
+  setUsername: (
+    name: string,
+  ) => Promise<{ ok: boolean; error?: string; daysRemaining?: number }>;
+  canModerate: (user: User) => boolean;
+
+  channels: Channel[];
+  getChannel: (id: string) => Channel | undefined;
+  toggleMute: (id: string) => void;
+  markRead: (id: string) => void;
+  messages: Record<string, Message[]>;
+  sendMessage: (channelId: string, text: string, replyTo?: string) => void;
+  /** emoji quick reaction (❤️ 👍 😂 🔥 …) on a community message */
+  toggleReaction: (messageId: string, emoji: string) => void;
+  /** moderator: pin/unpin a message */
+  pinMessage: (messageId: string) => void;
+  /** moderator: soft-delete a message (senders may delete their own) */
+  deleteMessage: (messageId: string) => void;
+  /** sender: edit own message text (encrypted server-side) */
+  editMessage: (messageId: string, text: string) => void;
+  /** moderator: mute a member in this group (student mods: temp mute only) */
+  muteMember: (channelId: string, userId: string) => void;
+  /** any member: report a message to the admins */
+  reportMessage: (messageId: string) => void;
+  /** moderator: reports filed inside this group (community_get_group_reports) */
+  fetchGroupReports: (channelId: string) => Promise<GroupReport[]>;
+  /** real group roster via get_community_members (member-gated) */
+  fetchGroupMembers: (channelId: string) => Promise<GroupMember[]>;
+  /** open a community channel: ensure membership, refresh perms, load messages */
+  openCommunityChannel: (slug: string) => void;
+  /** request to join a community group (platform/batch) */
+  requestJoin: (slug: string) => void;
+
+  forums: Forum[];
+  markForumRead: (id: string) => void;
+  questions: Question[];
+  /** raw community_threads rows (decrypted titles) for the forum groups */
+  threads: CommunityThread[];
+  /** decrypted messages per open thread (threadId -> messages) */
+  threadMessages: Record<string, Message[]>;
+  /** load (or reload) a thread's messages via the gateway */
+  openThread: (threadId: string) => void;
+  /** create a Q&A thread (+ optional body as first message); resolves to thread id */
+  addQuestion: (q: { title: string; body: string; forumId: string }) => Promise<string | null>;
+  /** post a reply inside a thread */
+  addAnswer: (questionId: string, text: string) => void;
+  /** author/staff: mark a thread solved or reopen it */
+  toggleThreadSolved: (threadId: string) => void;
+
+  dmRequests: DmRequest[];
+  /** raw dm_conversations rows (status, i_am_requester, …) */
+  dmConversations: DmConvRow[];
+  /** open a DM conversation: fetch messages + mark read */
+  openDmChannel: (convId: string) => void;
+  /** block the DM partner — locks the conversation for both sides */
+  blockDm: (convId: string) => void;
+  acceptRequest: (id: string) => void;
+  declineRequest: (id: string) => void;
+  joinByCode: (code: string) => boolean;
+  requestDm: (userId: string) => void;
+
+  soundOn: boolean;
+  setSoundOn: (v: boolean) => void;
+  theme: Theme;
+  setTheme: (t: Theme) => void;
+  notifPermission: NotifPermission;
+  requestNotifications: () => Promise<void>;
+
+  sheet: SheetKind;
+  openSheet: (s: Exclude<SheetKind, null>) => void;
+  closeSheet: () => void;
+  profileId: string | null;
+  openProfile: (id: string) => void;
+  closeProfile: () => void;
+
+  query: string;
+  setQuery: (q: string) => void;
+
+  toast: string | null;
+  notify: (msg: string) => void;
+}
+
+const Ctx = createContext<AppCtx | null>(null);
+
+const LS = { theme: "vertex.theme", sound: "vertex.sound" };
+
+const SEMESTER_AR = ["", "الأول", "الثاني", "الثالث"];
+
+/** Row shape we read from public.profiles (real platform schema — see SUPABASE.md note). */
+interface ProfileRow {
+  id: string;
+  username: string | null;
+  full_name: string | null;
+  display_name: string | null;
+  level: number | null;
+  semester: number | null;
+  is_moderator?: boolean | null;
+  last_username_changed_at?: string | null;
+  // PostgREST may return embeds as arrays or objects depending on the relation.
+  departments:
+    | {
+        name: string | null;
+        academic_levels: { name: string | null }[] | { name: string | null } | null;
+      }[]
+    | {
+        name: string | null;
+        academic_levels: { name: string | null }[] | { name: string | null } | null;
+      }
+    | null;
+}
+
+function first<T>(v: T[] | T | null | undefined): T | null {
+  if (Array.isArray(v)) return v[0] ?? null;
+  return v ?? null;
+}
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** admins.role -> Vertex Role badge */
+function vertexRole(adminRole: string | null | undefined): User["role"] {
+  return adminRole === "doctor"
+    ? "teacher"
+    : adminRole === "admin"
+      ? "staff"
+      : adminRole === "student_admin"
+        ? "moderator"
+        : "student";
+}
+
+/* ------------------------------------------------------------------ */
+/* community_* (Al-Nazir platform) shapes                              */
+/* ------------------------------------------------------------------ */
+
+interface CommunityMembership {
+  group_id: string;
+  user_id: string;
+  role: string | null;
+  is_admin: boolean;
+  is_moderator: boolean;
+  can_moderate_messages: boolean;
+  can_send: boolean;
+  send_block_reason: string;
+  muted_until: string | null;
+  banned_at: string | null;
+}
+
+interface CommunityGroupJson {
+  id: string;
+  slug: string;
+  kind: "platform" | "announcements" | "batch" | "staff" | "forum" | string;
+  batch_key: string | null;
+  name_ar: string;
+  name_en: string | null;
+  description_ar: string | null;
+  description_en: string | null;
+  avatar_url: string | null;
+  is_verified: boolean;
+  announcement_mode: boolean;
+  member_count: number;
+}
+
+interface CommunityGroupEntry {
+  group: CommunityGroupJson;
+  status: "member" | "pending" | "rejected" | "banned" | "none";
+  membership: CommunityMembership | null;
+}
+
+const BATCH_LABEL: Record<string, { name: string; badge: string; order: number }> = {
+  "1st Secondary": { name: "الأول الثانوي", badge: "١", order: 1 },
+  "2nd Secondary": { name: "الثاني الثانوي", badge: "٢", order: 2 },
+  "3rd Secondary": { name: "الثالث الثانوي", badge: "٣", order: 3 },
+  "Baccalaureate 2nd Secondary": { name: "بكالوريا · الثاني الثانوي", badge: "٢", order: 4 },
+};
+
+const KIND_ORDER: Record<string, number> = {
+  announcements: 0,
+  platform: 1,
+  batch: 2,
+  staff: 3,
+};
+
+function groupToChannel(entry: CommunityGroupEntry): Channel | null {
+  const g = entry.group;
+  // The qa-forum group is thread-based; the app's own forum section covers it.
+  if (g.kind === "forum") return null;
+
+  const m = entry.membership;
+  const canSend = m ? m.can_send : g.kind !== "announcements" && !g.announcement_mode;
+  const kind: Channel["kind"] =
+    g.kind === "announcements" ? "official" : g.kind === "batch" ? "grade" : "community";
+  const batch = g.batch_key ? BATCH_LABEL[g.batch_key] : undefined;
+
+  return {
+    id: g.slug,
+    kind,
+    name: kind === "grade" ? (batch?.name ?? g.name_ar) : g.name_ar,
+    description: g.description_ar ?? "",
+    readOnly: !canSend,
+    members: g.member_count ?? 0,
+    unread: 0,
+    muted: false,
+    pinned: false,
+    sort: (KIND_ORDER[g.kind] ?? 9) * 100 + (batch?.order ?? 0),
+    canSend,
+    canModerateHere:
+      !!m && (m.can_moderate_messages || m.is_admin || m.is_moderator),
+    memberStatus: entry.status,
+    icon:
+      kind === "official"
+        ? g.slug.includes("pdf")
+          ? "file"
+          : "megaphone"
+        : kind === "community"
+          ? "chat"
+          : undefined,
+    badgeText: kind === "grade" ? (batch?.badge ?? "؟") : undefined,
+  };
+}
+
+/** community_messages row as returned by the gateway (content is plaintext). */
+type CommunityMessageRow = CommunityGatewayMessage;
+
+function userFromMessageRow(r: CommunityMessageRow): User {
+  const role: User["role"] = r.sender_is_admin
+    ? "staff"
+    : r.sender_is_moderator
+      ? "moderator"
+      : "student";
+  return {
+    id: r.sender_id,
+    name: r.sender_display_name || r.sender_username || "عضو",
+    username: r.sender_username || `user-${r.sender_id.slice(0, 8)}`,
+    grade: "—",
+    role,
+    status: null,
+    bio: "",
+    avatar: avatarFor(r.sender_id),
+  };
+}
+
+interface ReactionRow {
+  message_id: string;
+  emoji: string;
+  user_id: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* dm_conversations / private_messages (verified 1:1 chats)            */
+/* ------------------------------------------------------------------ */
+
+interface DmConvRow {
+  id: string;
+  status: string;
+  i_am_requester: boolean;
+  partner_id: string;
+  partner_name: string | null;
+  partner_username: string | null;
+  partner_avatar_url: string | null;
+  created_at: string;
+  updated_at: string | null;
+  last_message: string | null;
+  last_message_at: string | null;
+  last_message_from_me: boolean | null;
+  unread_count: number;
+}
+
+interface DmMessageRow {
+  id: string;
+  sender_id: string;
+  content: string | null;
+  is_read: boolean | null;
+  created_at: string;
+}
+
+/** Row from get_community_members. */
+interface GroupMember {
+  user_id: string;
+  role: string | null;
+  display_name: string | null;
+  username: string | null;
+  avatar_url: string | null;
+  is_moderator: boolean | null;
+  joined_at: string | null;
+}
+
+/** Row from community_get_group_reports. */
+interface GroupReport {
+  id: string;
+  reporter_id: string;
+  reported_user_id: string;
+  message_id: string | null;
+  reason: string | null;
+  details: string | null;
+  status: string | null;
+  created_at: string;
+  reporter_username: string | null;
+  reporter_display_name: string | null;
+  reported_username: string | null;
+  reported_display_name: string | null;
+  message_content: string | null;
+}
+
+function dmConvToChannel(c: DmConvRow): Channel {
+  return {
+    id: c.id,
+    kind: "dm",
+    name: c.partner_name || c.partner_username || "محادثة خاصة",
+    description: "محادثة خاصة",
+    readOnly: false,
+    members: 2,
+    unread: c.unread_count ?? 0,
+    muted: false,
+    pinned: false,
+    peerId: c.partner_id,
+    memberStatus: c.status,
+  };
+}
+
+function userFromDmPartner(c: DmConvRow): User {
+  return {
+    id: c.partner_id,
+    name: c.partner_name || c.partner_username || "عضو",
+    username: c.partner_username || `user-${c.partner_id.slice(0, 8)}`,
+    grade: "—",
+    role: "student",
+    status: null,
+    bio: "",
+    avatar: avatarFor(c.partner_id),
+  };
+}
+
+/** community_threads row -> User for the thread author. */
+function userFromThread(t: CommunityThread): User {
+  return {
+    id: t.author_id,
+    name: t.author_name || t.author_username || "عضو",
+    username: t.author_username || `user-${t.author_id.slice(0, 8)}`,
+    grade: "—",
+    role: "student",
+    status: null,
+    bio: "",
+    avatar: avatarFor(t.author_id),
+  };
+}
+
+/** Aggregate reaction rows into Message.reactions shape {emoji: [userIds]}. */
+function reactionsToMap(rows: ReactionRow[]): Record<string, string[]> {
+  const map: Record<string, string[]> = {};
+  for (const r of rows) {
+    (map[r.emoji] ??= []).push(r.user_id);
+  }
+  return map;
+}
+
+const DM_CHANNELS = CHANNELS.filter((c) => c.kind === "dm");
+const DM_MESSAGES: Record<string, Message[]> = Object.fromEntries(
+  Object.entries(MESSAGES).filter(([k]) => k.startsWith("dm_")),
+);
+
+/** dm_conversations.status -> Arabic label for non-active chats. */
+const DM_STATUS_TEXT: Record<string, string> = {
+  pending: "طلب المحادثة لسه مستني الموافقة",
+  approved_waiting_code: "المحادثة محتاجة تفعيل من المنصة الرئيسية",
+  rejected: "تم رفض طلب المحادثة",
+  blocked: "المحادثة محظورة",
+};
+
+function avatarFor(id: string): AvatarPreset {
+  let h = 0;
+  for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return { gradient: h % AVATAR_GRADIENTS.length, glyph: "initial" };
+}
+
+/** Fallback profile built from auth metadata when public.profiles has no row. */
+function userFromAuth(authUser: AuthUser): User {
+  const meta = (authUser.user_metadata ?? {}) as Record<string, string | undefined>;
+  const emailName = authUser.email?.split("@")[0];
+  return {
+    id: authUser.id,
+    name: meta.full_name || meta.name || emailName || "عضو Vertex",
+    username: emailName || `user-${authUser.id.slice(0, 8)}`,
+    grade: "—",
+    role: "student",
+    status: null,
+    bio: "",
+    avatar: avatarFor(authUser.id),
+  };
+}
+
+function userFromProfile(
+  row: ProfileRow,
+  adminRole: string | null,
+  authUser: AuthUser,
+): User {
+  const dept = first(row.departments);
+  const academicLevel = first(dept?.academic_levels);
+  const parts: string[] = [];
+  if (academicLevel?.name) parts.push(academicLevel.name);
+  if (dept?.name) parts.push(dept.name);
+  if (row.semester && SEMESTER_AR[row.semester]) parts.push(`الفصل ${SEMESTER_AR[row.semester]}`);
+  if (parts.length === 0 && row.level) parts.push(`المستوى ${row.level}`);
+
+  const meta = (authUser.user_metadata ?? {}) as Record<string, string | undefined>;
+  return {
+    id: row.id,
+    name: row.display_name || row.full_name || meta.full_name || meta.name || "عضو Vertex",
+    username:
+      row.username || authUser.email?.split("@")[0] || `user-${row.id.slice(0, 8)}`,
+    usernameChangedAt: row.last_username_changed_at ?? null,
+    grade: parts.join(" · ") || "—",
+    // admins.role wins; otherwise profiles.is_moderator (student supervisor).
+    role: adminRole
+      ? vertexRole(adminRole)
+      : row.is_moderator
+        ? "moderator"
+        : "student",
+    status: null,
+    bio: "",
+    avatar: avatarFor(row.id),
+  };
+}
+
+export function AppProvider({ children }: { children: ReactNode }) {
+  const [prefsReady, setPrefsReady] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
+  const ready = prefsReady && authReady;
+  const [authed, setAuthed] = useState(false);
+  const [session, setSession] = useState<Session | null>(null);
+  const [profileMissing, setProfileMissing] = useState(false);
+  const [meId, setMeId] = useState<string>(ME_ID);
+  const [users, setUsers] = useState<User[]>(USERS);
+  const [channels, setChannels] = useState<Channel[]>(DM_CHANNELS);
+  const [messages, setMessages] = useState<Record<string, Message[]>>(DM_MESSAGES);
+  const [forums, setForums] = useState<Forum[]>([]);
+  const [threads, setThreads] = useState<CommunityThread[]>([]);
+  const [threadMsgs, setThreadMsgs] = useState<Record<string, Message[]>>({});
+  const [forumGroups, setForumGroups] = useState<
+    { id: string; slug: string; name: string; description: string }[]
+  >([]);
+  const forumGroupsRef = useRef<
+    { id: string; slug: string; name: string; description: string }[]
+  >([]);
+  const [dmConvs, setDmConvs] = useState<DmConvRow[]>([]);
+  const dmConvRef = useRef<Map<string, DmConvRow>>(new Map());
+  const [soundOn, setSoundOnState] = useState(true);
+  const [theme, setThemeState] = useState<Theme>("dark");
+  const [notifPermission, setNotifPermission] = useState<NotifPermission>("default");
+  const [sheet, setSheet] = useState<SheetKind>(null);
+  const [profileId, setProfileId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [toast, setToast] = useState<string | null>(null);
+
+  /** Incoming pending DM requests derived from real conversations. */
+  const dmRequests = useMemo<DmRequest[]>(
+    () =>
+      dmConvs
+        .filter((c) => c.status === "pending" && !c.i_am_requester)
+        .map((c) => ({ id: c.id, userId: c.partner_id, note: "طلب محادثة خاصة" })),
+    [dmConvs],
+  );
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Hydrate persisted preferences (client only).
+  useEffect(() => {
+    queueMicrotask(() => {
+      try {
+        const t = localStorage.getItem(LS.theme);
+        if (t === "light" || t === "dark") setThemeState(t);
+        const s = localStorage.getItem(LS.sound);
+        if (s !== null) setSoundOnState(s === "1");
+      } catch {
+        /* storage unavailable */
+      }
+      setNotifPermission(
+        typeof Notification === "undefined"
+          ? "unsupported"
+          : (Notification.permission as NotifPermission),
+      );
+      setPrefsReady(true);
+    });
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    meta?.setAttribute("content", theme === "dark" ? "#0B0F17" : "#F4F6FB");
+  }, [theme]);
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2600);
+  }, []);
+
+  const authUserRef = useRef<AuthUser | null>(null);
+  const profileLoadedFor = useRef<string | null>(null);
+  const knownUserIds = useRef<Set<string>>(new Set(USERS.map((u) => u.id)));
+  const slugByGroupIdRef = useRef<Map<string, string>>(new Map());
+  const groupIdBySlugRef = useRef<Map<string, string>>(new Map());
+  const loadedGroupsRef = useRef<Set<string>>(new Set());
+  const threadMsgsRef = useRef<Record<string, Message[]>>({});
+
+  useEffect(() => {
+    authUserRef.current = session?.user ?? null;
+  }, [session]);
+
+  /** Load public.profiles (+ admins role) for the signed-in user and upsert `me`. */
+  const fetchProfile = useCallback(
+    async (authUser: AuthUser) => {
+      if (profileLoadedFor.current === authUser.id) return;
+      profileLoadedFor.current = authUser.id;
+      try {
+        const sb = getSupabase();
+        const { data: row, error } = await sb
+          .from("profiles")
+          .select(
+            "id, username, full_name, display_name, level, semester, is_moderator, last_username_changed_at, departments(name, academic_levels(name))",
+          )
+          .eq("id", authUser.id)
+          .maybeSingle();
+        if (error) throw error;
+
+        let adminRole: string | null = null;
+        try {
+          const { data: adm } = await sb
+            .from("admins")
+            .select("role")
+            .eq("user_id", authUser.id)
+            .maybeSingle();
+          adminRole = (adm as { role: string | null } | null)?.role ?? null;
+        } catch {
+          /* admins table not readable — keep default role */
+        }
+
+        const mapped = row
+          ? userFromProfile(row as ProfileRow, adminRole, authUser)
+          : userFromAuth(authUser);
+        setProfileMissing(!row);
+        if (!row) {
+          notify("تم تسجيل الدخول، لكن لم نجد ملفك في profiles بعد — تواصل مع إدارة المنصة.");
+        }
+        setUsers((prev) => {
+          const idx = prev.findIndex((u) => u.id === mapped.id);
+          if (idx < 0) return [...prev, mapped];
+          const next = [...prev];
+          next[idx] = mapped;
+          return next;
+        });
+        setMeId(mapped.id);
+      } catch {
+        // Network/RLS failure — fall back to auth metadata so the UI never crashes.
+        profileLoadedFor.current = null;
+        setProfileMissing(true);
+        const fallback = userFromAuth(authUser);
+        setUsers((prev) =>
+          prev.some((u) => u.id === fallback.id) ? prev : [...prev, fallback],
+        );
+        setMeId(fallback.id);
+      }
+    },
+    [notify],
+  );
+
+  /** Map a gateway message row (already decrypted) to UI Message. */
+  const rowToUiMessage = useCallback(
+    (r: CommunityMessageRow, reactions?: Record<string, string[]>): Message => {
+      const raw = r.is_deleted ? "" : (r.content ?? "");
+      // Fail-safe: if an envelope ever leaks through undecrypted, never crash.
+      const safe = raw.startsWith("enc.aes256gcm.v1:") ? "[رسالة مشفرة]" : raw;
+      const text =
+        safe ||
+        (r.message_type && r.message_type !== "text"
+          ? r.file_name
+            ? `📎 ${r.file_name}`
+            : "📎 مرفق"
+          : "");
+      return {
+        id: r.id,
+        authorId: r.sender_id,
+        text,
+        time: messageTime(r.created_at),
+        replyTo: r.reply_to_id ?? undefined,
+        reactions: reactions ?? {},
+        pinned: !!r.is_pinned,
+        deleted: !!r.is_deleted,
+        edited: !!r.is_edited,
+      };
+    },
+    [],
+  );
+
+  /** Fetch aggregated reactions for a set of message ids. */
+  const fetchReactions = useCallback(
+    async (ids: string[]): Promise<Record<string, Record<string, string[]>>> => {
+      if (!ids.length) return {};
+      try {
+        const sb = getSupabase();
+        const { data } = await sb
+          .from("community_message_reactions")
+          .select("message_id, emoji, user_id")
+          .in("message_id", ids);
+        const out: Record<string, Record<string, string[]>> = {};
+        for (const r of (data ?? []) as ReactionRow[]) {
+          const bucket = (out[r.message_id] ??= {});
+          (bucket[r.emoji] ??= []).push(r.user_id);
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+    [],
+  );
+
+  /**
+   * Point-read decrypted rows with one automatic retry — realtime INSERTs can
+   * race replication, and a transient gateway error shouldn't drop a message.
+   */
+  const getCommunityRows = useCallback(async (ids: string[]) => {
+    try {
+      return await communityGetMessagesByIds(ids);
+    } catch {
+      await new Promise((r) => setTimeout(r, 800));
+      try {
+        return await communityGetMessagesByIds(ids);
+      } catch {
+        return [];
+      }
+    }
+  }, []);
+
+  /** Register thread authors into `users` and refresh the thread list. */
+  const refreshThreads = useCallback(async () => {
+    const groups = forumGroupsRef.current;
+    if (!groups.length) return;
+    const all: CommunityThread[] = [];
+    for (const g of groups) {
+      try {
+        all.push(...(await communityListThreads(g.id)));
+      } catch {
+        /* forum group unreachable — keep previous threads */
+      }
+    }
+    setUsers((prev) => {
+      let next = prev;
+      for (const t of all) {
+        if (next.some((u) => u.id === t.author_id)) continue;
+        next = [...next, userFromThread(t)];
+        knownUserIds.current.add(t.author_id);
+      }
+      return next;
+    });
+    setThreads(all);
+  }, []);
+
+  /** Load a thread's decrypted messages (oldest-first) into threadMsgs. */
+  const openThread = useCallback(
+    (threadId: string) => {
+      if (!UUID_RE.test(threadId)) return;
+      void (async () => {
+        try {
+          const rows = await communityGetThreadMessages(threadId);
+          const reactions = await fetchReactions(rows.map((r) => r.id));
+          const authors = new Map<string, User>();
+          const mapped = rows.map((r) => {
+            authors.set(r.sender_id, userFromMessageRow(r));
+            return rowToUiMessage(r, reactions[r.id]);
+          });
+          setUsers((prev) => {
+            let next = prev;
+            for (const u of authors.values()) {
+              const idx = next.findIndex((x) => x.id === u.id);
+              if (idx < 0) next = [...next, u];
+              else {
+                const copy = [...next];
+                copy[idx] = u;
+                next = copy;
+              }
+            }
+            return next;
+          });
+          for (const id of authors.keys()) knownUserIds.current.add(id);
+          threadMsgsRef.current = { ...threadMsgsRef.current, [threadId]: mapped };
+          setThreadMsgs(threadMsgsRef.current);
+        } catch {
+          /* thread unavailable — ThreadView shows its empty state */
+        }
+      })();
+    },
+    [fetchReactions, rowToUiMessage],
+  );
+
+  /** Load groups (RPC) -> sidebar channels, then latest messages per group. */
+  const loadCommunity = useCallback(async () => {
+    try {
+      const sb = getSupabase();
+      const { data, error } = await sb.rpc("get_community_groups");
+      if (error || !data?.success) return;
+
+      const entries = (data.groups ?? []) as CommunityGroupEntry[];
+      const channelsNext: Channel[] = [];
+      const slugByGroupId = new Map<string, string>();
+      const groupIdBySlug = new Map<string, string>();
+      const forumEntries = entries.filter((e) => e.group.kind === "forum");
+
+      for (const e of entries) {
+        // Register every group (incl. forum) so thread actions can resolve ids.
+        slugByGroupId.set(e.group.id, e.group.slug);
+        groupIdBySlug.set(e.group.slug, e.group.id);
+        const ch = groupToChannel(e);
+        if (ch) channelsNext.push(ch);
+      }
+      channelsNext.sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0));
+      groupIdBySlugRef.current = groupIdBySlug;
+      slugByGroupIdRef.current = slugByGroupId;
+      setChannels((prev) => [...channelsNext, ...prev.filter((c) => c.kind === "dm")]);
+
+      // Forum groups -> sidebar "منتديات الأسئلة" + community_threads list.
+      const fg = forumEntries.map((e) => ({
+        id: e.group.id,
+        slug: e.group.slug,
+        name: e.group.name_ar,
+        description: e.group.description_ar ?? "",
+      }));
+      forumGroupsRef.current = fg;
+      setForumGroups(fg);
+      setForums(
+        fg.map((f) => ({
+          id: f.slug,
+          name: f.name,
+          description: f.description,
+          unread: 0,
+          pinned: false,
+          muted: false,
+        })),
+      );
+      // state action auto-joins forum membership, then list threads.
+      for (const e of forumEntries) {
+        try {
+          await communityGroupState(e.group.slug);
+        } catch {
+          /* membership ensure failed — threads call will surface join_required */
+        }
+      }
+      await refreshThreads();
+
+      const msgs: Record<string, Message[]> = {};
+      const authors = new Map<string, User>();
+      for (const e of entries) {
+        const ch = groupToChannel(e);
+        if (!ch) continue;
+        const rows = await communityListMessages(e.group.id);
+        if (!rows.length) {
+          msgs[ch.id] = [];
+          continue;
+        }
+        // Gateway returns oldest-first already.
+        const reactions = await fetchReactions(rows.map((r) => r.id));
+        const mapped: Message[] = [];
+        for (const r of rows) {
+          authors.set(r.sender_id, userFromMessageRow(r));
+          mapped.push(rowToUiMessage(r, reactions[r.id]));
+        }
+        msgs[ch.id] = mapped;
+        loadedGroupsRef.current.add(ch.id);
+      }
+
+      setUsers((prev) => {
+        let next = prev;
+        for (const u of authors.values()) {
+          const idx = next.findIndex((x) => x.id === u.id);
+          if (idx < 0) next = [...next, u];
+          else {
+            const copy = [...next];
+            copy[idx] = u;
+            next = copy;
+          }
+        }
+        return next;
+      });
+      for (const id of authors.keys()) knownUserIds.current.add(id);
+      setMessages((prev) => ({ ...prev, ...msgs }));
+    } catch {
+      /* community RPCs unavailable — stay on mock DMs */
+    }
+  }, [fetchReactions, rowToUiMessage, refreshThreads]);
+
+  /** Re-fetch reactions for one message and patch local state. */
+  const refreshReactions = useCallback(
+    async (messageId: string) => {
+      const reactions = await fetchReactions([messageId]);
+      const map = reactions[messageId] ?? {};
+      setMessages((prev) => {
+        let changed = false;
+        const next: Record<string, Message[]> = {};
+        for (const [k, arr] of Object.entries(prev)) {
+          next[k] = arr.map((m) => {
+            if (m.id !== messageId) return m;
+            changed = true;
+            return { ...m, reactions: map };
+          });
+        }
+        return changed ? next : prev;
+      });
+    },
+    [fetchReactions],
+  );
+
+  /** Apply a realtime payload for a message that lives inside a thread. */
+  const handleThreadMessage = useCallback(
+    (row: CommunityMessageRow, event: "INSERT" | "UPDATE") => {
+      const threadId = row.thread_id;
+      if (!threadId) return;
+      void (async () => {
+        const rows = await getCommunityRows([row.id]);
+        const fresh = rows[0];
+        const current = threadMsgsRef.current[threadId];
+        // Thread not open — nothing to patch locally; reply_count refresh below.
+        if (!current) {
+          void refreshThreads();
+          return;
+        }
+        if (!fresh) {
+          if (event === "UPDATE") {
+            const next = current.map((m) =>
+              m.id === row.id ? { ...m, deleted: true, text: "" } : m,
+            );
+            threadMsgsRef.current = { ...threadMsgsRef.current, [threadId]: next };
+            setThreadMsgs(threadMsgsRef.current);
+          }
+          return;
+        }
+        const msg = rowToUiMessage(fresh, (await fetchReactions([fresh.id]))[fresh.id]);
+        setUsers((prev) =>
+          prev.some((u) => u.id === msg.authorId)
+            ? prev
+            : [...prev, userFromMessageRow(fresh)],
+        );
+        knownUserIds.current.add(fresh.sender_id);
+        const exists = current.some((m) => m.id === fresh.id);
+        const next = exists
+          ? current.map((m) => (m.id === fresh.id ? msg : m))
+          : [...current, msg];
+        threadMsgsRef.current = { ...threadMsgsRef.current, [threadId]: next };
+        setThreadMsgs(threadMsgsRef.current);
+        void refreshThreads();
+      })();
+    },
+    [fetchReactions, getCommunityRows, refreshThreads, rowToUiMessage],
+  );
+
+  /** Apply a realtime community_messages payload to local state. */
+  const handleCommunityChange = useCallback(
+    (row: CommunityMessageRow, event: "INSERT" | "UPDATE") => {
+      // Messages posted inside a Q&A thread never appear in the group feed.
+      if (row.thread_id) {
+        handleThreadMessage(row, event);
+        return;
+      }
+      // Forum groups have a slug but no chat channel — skip feed updates.
+      if (forumGroupsRef.current.some((g) => g.id === row.group_id)) return;
+      const slug = slugByGroupIdRef.current.get(row.group_id);
+      if (!slug) return;
+      if (event === "INSERT") {
+        void (async () => {
+          // Realtime payload carries no plaintext — fetch the decrypted row.
+          const rows = await getCommunityRows([row.id]);
+          const fresh = rows[0];
+          if (!fresh) return;
+          const msg = rowToUiMessage(fresh, (await fetchReactions([fresh.id]))[fresh.id]);
+          setUsers((prev) =>
+            prev.some((u) => u.id === msg.authorId)
+              ? prev
+              : [...prev, userFromMessageRow(fresh)],
+          );
+          knownUserIds.current.add(fresh.sender_id);
+          setMessages((prev) => {
+            const arr = prev[slug] ?? [];
+            if (arr.some((m) => m.id === fresh.id)) return prev;
+            return { ...prev, [slug]: [...arr, msg] };
+          });
+        })();
+      } else {
+        void (async () => {
+          const rows = await getCommunityRows([row.id]);
+          const fresh = rows[0];
+          if (!fresh) {
+            // Point read filters is_deleted — an UPDATE that vanished means
+            // the message was just deleted.
+            setMessages((prev) => {
+              let changed = false;
+              const next: Record<string, Message[]> = {};
+              for (const [k, arr] of Object.entries(prev)) {
+                next[k] = arr.map((m) => {
+                  if (m.id !== row.id) return m;
+                  changed = true;
+                  return { ...m, deleted: true, text: "" };
+                });
+              }
+              return changed ? next : prev;
+            });
+            return;
+          }
+          const msg = rowToUiMessage(fresh, (await fetchReactions([fresh.id]))[fresh.id]);
+          setMessages((prev) => {
+            const arr = prev[slug];
+            if (!arr?.some((m) => m.id === fresh.id)) return prev;
+            return {
+              ...prev,
+              [slug]: arr.map((m) => (m.id === fresh.id ? msg : m)),
+            };
+          });
+        })();
+      }
+    },
+    [fetchReactions, getCommunityRows, handleThreadMessage, rowToUiMessage],
+  );
+
+  /** Load (or reload) the decrypted message page for one community group. */
+  const loadGroupMessages = useCallback(
+    async (groupId: string, slug: string) => {
+      try {
+        const rows = await communityListMessages(groupId);
+        const reactions = await fetchReactions(rows.map((r) => r.id));
+        const authors = new Map<string, User>();
+        const mapped = rows.map((r) => {
+          authors.set(r.sender_id, userFromMessageRow(r));
+          return rowToUiMessage(r, reactions[r.id]);
+        });
+        setUsers((prev) => {
+          let next = prev;
+          for (const u of authors.values()) {
+            const idx = next.findIndex((x) => x.id === u.id);
+            if (idx < 0) next = [...next, u];
+            else {
+              const copy = [...next];
+              copy[idx] = u;
+              next = copy;
+            }
+          }
+          return next;
+        });
+        for (const id of authors.keys()) knownUserIds.current.add(id);
+        setMessages((prev) => ({ ...prev, [slug]: mapped }));
+        loadedGroupsRef.current.add(slug);
+      } catch {
+        /* gateway unreachable — keep whatever we have */
+      }
+    },
+    [fetchReactions, rowToUiMessage],
+  );
+
+  /**
+   * Called when a community channel is opened: ensures membership via the
+   * gateway `state` action (auto-joins announcements/forum/staff), refreshes
+   * the channel's permissions, and lazy-loads messages for members.
+   */
+  const openCommunityChannel = useCallback(
+    (slug: string) => {
+      const groupId = groupIdBySlugRef.current.get(slug);
+      if (!groupId || !authUserRef.current) return;
+      void (async () => {
+        try {
+          const state = await communityGroupState(slug);
+          if (!state?.group) return;
+          const m = state.membership ?? null;
+          const status = (state.join_status ?? "none") as Channel["memberStatus"];
+          const canSend = m ? m.can_send : state.group.kind !== "announcements";
+          setChannels((prev) =>
+            prev.map((c) =>
+              c.id === slug
+                ? {
+                    ...c,
+                    canSend,
+                    memberStatus: status,
+                    canModerateHere:
+                      !!m && (m.can_moderate_messages || m.is_admin || m.is_moderator),
+                  }
+                : c,
+            ),
+          );
+          if (status === "member" && !loadedGroupsRef.current.has(slug)) {
+            await loadGroupMessages(groupId, slug);
+          }
+        } catch {
+          /* state unavailable — channel keeps its loaded permissions */
+        }
+      })();
+    },
+    [loadGroupMessages],
+  );
+
+  /** Request membership for a platform/batch group (approval flow). */
+  const requestJoin = useCallback(
+    (slug: string) => {
+      const groupId = groupIdBySlugRef.current.get(slug);
+      if (!groupId) return;
+      void (async () => {
+        try {
+          const sb = getSupabase();
+          const { data, error } = await sb.rpc("request_community_membership", {
+            p_group_id: groupId,
+          });
+          if (error) throw error;
+          const status = (data as { status?: string } | null)?.status;
+          if (status === "member") {
+            notify("تم انضمامك للجروب 🎉");
+            openCommunityChannel(slug);
+          } else if (status === "pending") {
+            notify("تم إرسال طلب الانضمام — بانتظار موافقة الإدارة");
+            setChannels((prev) =>
+              prev.map((c) => (c.id === slug ? { ...c, memberStatus: "pending" } : c)),
+            );
+          } else {
+            const code = (data as { error?: string } | null)?.error;
+            notify(COMMUNITY_ERROR_MESSAGES[code ?? ""] ?? "تعذر إرسال طلب الانضمام");
+          }
+        } catch {
+          notify("تعذر إرسال طلب الانضمام");
+        }
+      })();
+    },
+    [notify, openCommunityChannel],
+  );
+
+  /** Load dm_conversations -> sidebar DM channels + dmRequests. */
+  const loadDm = useCallback(async () => {
+    try {
+      const sb = getSupabase();
+      const { data, error } = await sb.rpc("dm_list_conversations");
+      if (error || !Array.isArray(data)) return;
+      // Dedupe by conversation id — realtime refreshes must never double-list.
+      const seen = new Set<string>();
+      const convs = (data as DmConvRow[]).filter((c) => {
+        if (!c?.id || seen.has(c.id)) return false;
+        seen.add(c.id);
+        return true;
+      });
+      setDmConvs(convs);
+      dmConvRef.current = new Map(convs.map((c) => [c.id, c]));
+      const dmChannels = convs
+        .filter((c) => c.status !== "rejected")
+        .map(dmConvToChannel);
+      setChannels((prev) => [...prev.filter((c) => c.kind !== "dm"), ...dmChannels]);
+      setUsers((prev) => {
+        let next = prev;
+        for (const c of convs) {
+          if (next.some((u) => u.id === c.partner_id)) continue;
+          next = [...next, userFromDmPartner(c)];
+          knownUserIds.current.add(c.partner_id);
+        }
+        return next;
+      });
+    } catch {
+      /* DM RPCs unavailable — keep mock DMs */
+    }
+  }, []);
+
+  /** Open a DM conversation: fetch messages, partner, status; mark read. */
+  const openDmChannel = useCallback(
+    (convId: string) => {
+      if (!authUserRef.current) return;
+      void (async () => {
+        // Conv list may still be loading — fetch it once if unknown.
+        if (!dmConvRef.current.has(convId)) await loadDm();
+        const conv = dmConvRef.current.get(convId);
+        if (!conv) return;
+        try {
+          const sb = getSupabase();
+          const { data, error } = await sb.rpc("dm_get_messages", {
+            p_conversation_id: convId,
+          });
+          if (error || !data?.success) return;
+          const rows = (data.messages ?? []) as DmMessageRow[];
+          const mapped: Message[] = rows.map((m) => ({
+            id: m.id,
+            authorId: m.sender_id,
+            text: m.content ?? "",
+            time: messageTime(m.created_at),
+          }));
+          setMessages((prev) => ({ ...prev, [convId]: mapped }));
+          const status = (data.status as string) ?? conv.status;
+          if (status !== conv.status) {
+            setDmConvs((prev) =>
+              prev.map((c) => (c.id === convId ? { ...c, status } : c)),
+            );
+            dmConvRef.current.set(convId, { ...conv, status });
+            setChannels((prev) =>
+              prev.map((c) => (c.id === convId ? { ...c, memberStatus: status } : c)),
+            );
+          }
+          void sb.rpc("dm_mark_read", { p_conversation_id: convId });
+          setChannels((prev) =>
+            prev.map((c) => (c.id === convId ? { ...c, unread: 0 } : c)),
+          );
+        } catch {
+          /* keep current messages */
+        }
+      })();
+    },
+    [loadDm],
+  );
+
+  // Supabase auth bootstrap + session tracking.
+  useEffect(() => {
+    let sb: SupabaseClient;
+    try {
+      sb = getSupabase();
+    } catch {
+      queueMicrotask(() => setAuthReady(true));
+      return;
+    }
+    let cancelled = false;
+
+    (async () => {
+      const { data } = await sb.auth.getSession();
+      if (cancelled) return;
+      const s = data.session;
+      setSession(s);
+      setAuthed(!!s);
+      if (s?.user) await fetchProfile(s.user);
+      if (!cancelled) setAuthReady(true);
+    })();
+
+    const { data: sub } = sb.auth.onAuthStateChange((event, s) => {
+      if (event === "SIGNED_IN" && s?.user) {
+        vertexMonitor.audit("login", {
+          entityType: "auth_session",
+          entityId: s.user.id,
+        });
+      }
+      setSession(s);
+      setAuthed(!!s);
+    });
+    return () => {
+      cancelled = true;
+      sub.subscription.unsubscribe();
+    };
+  }, [fetchProfile]);
+
+  // (Re)load profile + community data whenever the signed-in user changes.
+  const sessionUserId = session?.user?.id ?? null;
+  useEffect(() => {
+    queueMicrotask(() => {
+      if (!sessionUserId) {
+        profileLoadedFor.current = null;
+        groupIdBySlugRef.current = new Map();
+        slugByGroupIdRef.current = new Map();
+        loadedGroupsRef.current = new Set();
+        setMeId(ME_ID);
+        setProfileMissing(false);
+        setChannels(DM_CHANNELS);
+        setMessages(DM_MESSAGES);
+        setDmConvs([]);
+        dmConvRef.current = new Map();
+        setThreads([]);
+        setThreadMsgs({});
+        threadMsgsRef.current = {};
+        setForumGroups([]);
+        forumGroupsRef.current = [];
+        setForums([]);
+        return;
+      }
+      const u = authUserRef.current;
+      if (u) void fetchProfile(u);
+      void loadCommunity();
+      void loadDm();
+    });
+  }, [sessionUserId, fetchProfile, loadCommunity, loadDm]);
+
+  // Realtime: live community_messages for every group.
+  useEffect(() => {
+    if (!sessionUserId) return;
+    let sb: SupabaseClient;
+    try {
+      sb = getSupabase();
+    } catch {
+      return;
+    }
+    const channel = sb
+      .channel("vertex-community-messages")
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "community_messages" },
+        (p) => handleCommunityChange(p.new as CommunityMessageRow, "INSERT"),
+      )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "community_messages" },
+        (p) => handleCommunityChange(p.new as CommunityMessageRow, "UPDATE"),
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "community_message_reactions" },
+        (p) => {
+          const row = (p.new ?? p.old) as { message_id?: string } | null;
+          if (row?.message_id) void refreshReactions(row.message_id);
+        },
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "community_threads" },
+        () => void refreshThreads(),
+      )
+      .subscribe();
+
+    // DM realtime: new private messages + conversation status changes.
+    const dmChannel = sb
+      .channel("vertex-dm")
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "private_messages" },
+        (p) => {
+          const row = p.new as {
+            id?: string;
+            conversation_id?: string;
+            sender_id?: string;
+            content?: string | null;
+            created_at?: string;
+          } | null;
+          const convId = row?.conversation_id;
+          if (!row?.id || !convId || !dmConvRef.current.has(convId)) return;
+          const msg: Message = {
+            id: row.id,
+            authorId: row.sender_id ?? "",
+            text: row.content ?? "",
+            time: messageTime(row.created_at ?? new Date().toISOString()),
+          };
+          setMessages((prev) => {
+            const arr = prev[convId] ?? [];
+            if (arr.some((m) => m.id === msg.id)) return prev;
+            return { ...prev, [convId]: [...arr, msg] };
+          });
+          // Refresh conversation list for unread/last-message updates.
+          void loadDm();
+        },
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "dm_conversations" },
+        () => void loadDm(),
+      )
+      .subscribe();
+
+    return () => {
+      void sb.removeChannel(channel);
+      void sb.removeChannel(dmChannel);
+    };
+  }, [sessionUserId, handleCommunityChange, refreshReactions, refreshThreads, loadDm]);
+
+  const me = useMemo(
+    () => users.find((u) => u.id === meId) ?? users.find((u) => u.id === ME_ID)!,
+    [users, meId],
+  );
+
+  /** community_threads -> Question cards for the forum lists. */
+  const questions = useMemo<Question[]>(() => {
+    const slugByGroup = new Map(forumGroups.map((f) => [f.id, f.slug]));
+    return threads.map((t) => ({
+      id: t.id,
+      forumId: slugByGroup.get(t.group_id) ?? "all",
+      title: t.title,
+      body: "",
+      authorId: t.author_id,
+      time: messageTime(t.created_at),
+      acceptedAnswerId: t.is_solved ? "solved" : undefined,
+      answers: [],
+      replyCount: t.reply_count ?? 0,
+    }));
+  }, [threads, forumGroups]);
+
+  const value: AppCtx = {
+    ready,
+    authed,
+    session,
+    authUser: session?.user ?? null,
+    profileMissing,
+    login: () => {
+      // Real Google OAuth — Supabase redirects back to this origin with a session.
+      try {
+        void getSupabase()
+          .auth.signInWithOAuth({
+            provider: "google",
+            options: { redirectTo: window.location.origin },
+          })
+          .then(({ error }) => {
+            if (error) notify("تعذر بدء تسجيل الدخول، حاول مرة أخرى.");
+          })
+          .catch(() => notify("تعذر بدء تسجيل الدخول، حاول مرة أخرى."));
+      } catch {
+        notify("تعذر بدء تسجيل الدخول، حاول مرة أخرى.");
+      }
+    },
+    logout: () => {
+      try {
+        void getSupabase().auth.signOut();
+      } catch {}
+      profileLoadedFor.current = null;
+      setSession(null);
+      setAuthed(false);
+      setMeId(ME_ID);
+      setProfileMissing(false);
+      setSheet(null);
+      setProfileId(null);
+    },
+
+    me,
+    getUser: (id) => users.find((u) => u.id === id),
+    getUserByUsername: (username) =>
+      users.find((u) => u.username.toLowerCase() === username.toLowerCase()),
+    updateMyProfile: (patch) => {
+      // TODO(supabase): update `profiles` row (RLS: auth.uid() = id)
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === meId
+            ? { ...u, bio: patch.bio.slice(0, 120), status: patch.status, avatar: patch.avatar }
+            : u,
+        ),
+      );
+      notify("تم حفظ ملفك الشخصي ✅");
+    },
+    isUsernameAvailable: async (name) => {
+      try {
+        const { data, error } = await getSupabase().rpc("is_username_available", {
+          p_username: name,
+        });
+        if (error || typeof data !== "boolean") return null;
+        return data;
+      } catch {
+        return null;
+      }
+    },
+    setUsername: async (name) => {
+      try {
+        const { data, error } = await getSupabase().rpc("set_my_username", {
+          p_username: name,
+        });
+        if (error) return { ok: false, error: "unknown" };
+        const d = data as {
+          success?: boolean;
+          username?: string;
+          error?: string;
+          days_remaining?: number;
+        } | null;
+        if (!d?.success) {
+          return {
+            ok: false,
+            error: d?.error ?? "unknown",
+            daysRemaining: d?.days_remaining,
+          };
+        }
+        // Refetch the profile row so username + last_username_changed_at
+        // stay perfectly in sync with the platform's own rules.
+        profileLoadedFor.current = null;
+        const u = authUserRef.current;
+        if (u) void fetchProfile(u);
+        notify("تم حفظ اسم المستخدم ✅");
+        return { ok: true };
+      } catch {
+        return { ok: false, error: "unknown" };
+      }
+    },
+    canModerate: (user) => MODERATION_ROLES.includes(user.role),
+
+    channels,
+    getChannel: (id) => channels.find((c) => c.id === id),
+    toggleMute: (id) =>
+      setChannels((prev) => prev.map((c) => (c.id === id ? { ...c, muted: !c.muted } : c))),
+    markRead: (id) =>
+      setChannels((prev) =>
+        prev.some((c) => c.id === id && c.unread > 0)
+          ? prev.map((c) => (c.id === id ? { ...c, unread: 0 } : c))
+          : prev,
+      ),
+    messages,
+    sendMessage: (channelId, text, replyTo) => {
+      const groupId = groupIdBySlugRef.current.get(channelId);
+      const dmConv = dmConvRef.current.get(channelId);
+      if (!groupId && !dmConv) {
+        // Unknown channel — nothing to do.
+        return;
+      }
+      if (!UUID_RE.test(meId)) {
+        notify("بيانات حسابك لسه بتتحمل، جرب تاني بعد لحظة");
+        return;
+      }
+      if (dmConv) {
+        // Verified 1:1 DM — only 'active' conversations accept messages.
+        if (dmConv.status !== "active") {
+          notify(DM_STATUS_TEXT[dmConv.status] ?? "المحادثة غير مفعّلة بعد");
+          return;
+        }
+        void (async () => {
+          try {
+            const { data, error } = await getSupabase().rpc("dm_send_message", {
+              p_conversation_id: channelId,
+              p_content: text,
+            });
+            if (error) throw error;
+            if (data?.success === false) {
+              notify("تعذر إرسال الرسالة");
+              return;
+            }
+            const row = data.message as {
+              id: string;
+              sender_id: string;
+              content: string | null;
+              created_at: string;
+            };
+            const msg: Message = {
+              id: row.id,
+              authorId: row.sender_id,
+              text: row.content ?? "",
+              time: messageTime(row.created_at),
+            };
+            setMessages((prev) => {
+              const arr = prev[channelId] ?? [];
+              if (arr.some((m) => m.id === msg.id)) return prev;
+              return { ...prev, [channelId]: [...arr, msg] };
+            });
+          } catch {
+            notify("تعذر إرسال الرسالة، حاول مرة أخرى");
+          }
+        })();
+        return;
+      }
+      if (!groupId) return;
+      void (async () => {
+        try {
+          // The gateway validates, encrypts and stores; it returns the
+          // decrypted row. Reply preview/username are resolved server-side.
+          const row = await communitySendMessage({
+            groupId,
+            content: text,
+            replyToId: replyTo && UUID_RE.test(replyTo) ? replyTo : null,
+          });
+          const slug = slugByGroupIdRef.current.get(row.group_id) ?? channelId;
+          const msg = rowToUiMessage(row, (await fetchReactions([row.id]))[row.id]);
+          setUsers((prev) =>
+            prev.some((u) => u.id === msg.authorId)
+              ? prev
+              : [...prev, userFromMessageRow(row)],
+          );
+          knownUserIds.current.add(row.sender_id);
+          setMessages((prev) => {
+            const arr = prev[slug] ?? [];
+            if (arr.some((m) => m.id === msg.id)) return prev;
+            return { ...prev, [slug]: [...arr, msg] };
+          });
+        } catch (e) {
+          if (e instanceof CommunityApiError) {
+            notify(COMMUNITY_ERROR_MESSAGES[e.code] ?? COMMUNITY_ERROR_MESSAGES.unknown);
+          } else {
+            notify("تعذر إرسال الرسالة، حاول مرة أخرى");
+          }
+        }
+      })();
+    },
+    toggleReaction: (messageId, emoji) => {
+      const target = Object.values(messages)
+        .flat()
+        .find((m) => m.id === messageId);
+      if (!target) return;
+      const has = !!target.reactions?.[emoji]?.includes(meId);
+      setMessages((prev) => {
+        let changed = false;
+        const next: Record<string, Message[]> = {};
+        for (const [k, arr] of Object.entries(prev)) {
+          next[k] = arr.map((m) => {
+            if (m.id !== messageId) return m;
+            changed = true;
+            const reactions = { ...(m.reactions ?? {}) };
+            const set = new Set(reactions[emoji] ?? []);
+            if (has) set.delete(meId);
+            else set.add(meId);
+            if (set.size) reactions[emoji] = [...set];
+            else delete reactions[emoji];
+            return { ...m, reactions };
+          });
+        }
+        return changed ? next : prev;
+      });
+      void getSupabase()
+        .rpc("toggle_community_reaction", {
+          p_message_id: messageId,
+          p_emoji: emoji,
+        })
+        .then(({ data, error }) => {
+          if (error || !data?.success) {
+            notify("تعذر حفظ التفاعل");
+            void refreshReactions(messageId);
+            return;
+          }
+          const map: Record<string, string[]> = {};
+          for (const r of (data.reactions ?? []) as {
+            emoji: string;
+            user_ids: string[];
+          }[]) {
+            map[r.emoji] = r.user_ids ?? [];
+          }
+          setMessages((prev) => {
+            let changed = false;
+            const next: Record<string, Message[]> = {};
+            for (const [k, arr] of Object.entries(prev)) {
+              next[k] = arr.map((m) => {
+                if (m.id !== messageId) return m;
+                changed = true;
+                return { ...m, reactions: map };
+              });
+            }
+            return changed ? next : prev;
+          });
+        });
+    },
+    pinMessage: (messageId) => {
+      void getSupabase()
+        .rpc("toggle_community_message_pin", { p_message_id: messageId })
+        .then(({ data, error }) => {
+          if (error || !data?.success) {
+            notify("تعذر تنفيذ الإجراء — للمشرفين فقط");
+            return;
+          }
+          const pinned = !!data.pinned;
+          setMessages((prev) => {
+            let changed = false;
+            const next: Record<string, Message[]> = {};
+            for (const [k, arr] of Object.entries(prev)) {
+              next[k] = arr.map((m) => {
+                if (m.id !== messageId) return m;
+                changed = true;
+                return { ...m, pinned };
+              });
+            }
+            return changed ? next : prev;
+          });
+        });
+    },
+    deleteMessage: (messageId) => {
+      setMessages((prev) => {
+        let changed = false;
+        const next: Record<string, Message[]> = {};
+        for (const [k, arr] of Object.entries(prev)) {
+          next[k] = arr.map((m) => {
+            if (m.id !== messageId) return m;
+            changed = true;
+            return { ...m, deleted: true, text: "" };
+          });
+        }
+        return changed ? next : prev;
+      });
+      void getSupabase()
+        .rpc("delete_community_message", { p_message_id: messageId })
+        .then(({ data, error }) => {
+          if (error || !data?.success) notify("تعذر حذف الرسالة");
+        });
+    },
+    editMessage: (messageId, text) => {
+      const content = text.trim();
+      if (!content || !UUID_RE.test(meId)) return;
+      void (async () => {
+        try {
+          const row = await communityEditMessage(messageId, content);
+          if (row) {
+            const msg = rowToUiMessage(row, (await fetchReactions([row.id]))[row.id]);
+            const patch = (arr: Message[]) =>
+              arr.map((m) => (m.id === messageId ? msg : m));
+            setMessages((prev) => {
+              let changed = false;
+              const next: Record<string, Message[]> = {};
+              for (const [k, arr] of Object.entries(prev)) {
+                next[k] = patch(arr);
+                if (next[k] !== arr) changed = true;
+              }
+              return changed ? next : prev;
+            });
+            const tid = Object.keys(threadMsgsRef.current).find((k) =>
+              threadMsgsRef.current[k].some((m) => m.id === messageId),
+            );
+            if (tid) {
+              threadMsgsRef.current = {
+                ...threadMsgsRef.current,
+                [tid]: patch(threadMsgsRef.current[tid]),
+              };
+              setThreadMsgs(threadMsgsRef.current);
+            }
+          }
+          notify("تم تعديل الرسالة ✏️");
+        } catch (e) {
+          notify(
+            e instanceof CommunityApiError
+              ? (COMMUNITY_ERROR_MESSAGES[e.code] ?? COMMUNITY_ERROR_MESSAGES.unknown)
+              : "تعذر تعديل الرسالة — للمالك فقط",
+          );
+        }
+      })();
+    },
+    muteMember: (channelId, userId) => {
+      const groupId = groupIdBySlugRef.current.get(channelId);
+      if (!groupId) return;
+      const sb = getSupabase();
+      void (async () => {
+        // Full moderators use the admin RPC; student mods fall back to the
+        // scoped temp-mute RPC (mute only, never ban).
+        let { data, error } = await sb.rpc("moderate_community_member", {
+          p_group_id: groupId,
+          p_user_id: userId,
+          p_action: "mute",
+          p_duration_hours: 24,
+        });
+        if (error || !data?.success) {
+          const res = await sb.rpc("community_student_mute_member", {
+            p_group_id: groupId,
+            p_user_id: userId,
+            p_duration_hours: 24,
+          });
+          data = res.data;
+          error = res.error;
+        }
+        notify(
+          error || !data?.success
+            ? "تعذر كتم العضو"
+            : "تم كتم العضو لمدة ٢٤ ساعة 🔇",
+        );
+      })();
+    },
+    fetchGroupReports: async (channelId) => {
+      const groupId = groupIdBySlugRef.current.get(channelId);
+      if (!groupId) return [];
+      try {
+        const { data, error } = await getSupabase().rpc("community_get_group_reports", {
+          p_group_id: groupId,
+        });
+        if (error || !data?.success) return [];
+        const reports = ((data.reports ?? []) as GroupReport[]).map((r) => ({
+          ...r,
+          // The RPC returns the stored envelope — resolve plaintext via gateway.
+          message_content: r.message_content?.startsWith("enc.aes256gcm.v1:")
+            ? null
+            : r.message_content,
+        }));
+        const ids = reports
+          .map((r) => r.message_id)
+          .filter((x): x is string => !!x);
+        if (ids.length) {
+          try {
+            const rows = await communityGetMessagesByIds(ids.slice(0, 60));
+            const byId = new Map(rows.map((r) => [r.id, r.content ?? ""]));
+            for (const r of reports) {
+              if (r.message_id && byId.has(r.message_id)) {
+                r.message_content = byId.get(r.message_id) ?? null;
+              }
+            }
+          } catch {
+            /* keep reports without quoted text */
+          }
+        }
+        return reports;
+      } catch {
+        return [];
+      }
+    },
+    fetchGroupMembers: async (channelId) => {
+      const groupId = groupIdBySlugRef.current.get(channelId);
+      if (!groupId) return [];
+      try {
+        const { data, error } = await getSupabase().rpc("get_community_members", {
+          p_group_id: groupId,
+        });
+        if (error || !data?.success) return [];
+        const members = (data.members ?? []) as GroupMember[];
+        // Register members as Users so names/usernames/badges resolve app-wide.
+        setUsers((prev) => {
+          let next = prev;
+          for (const m of members) {
+            if (next.some((u) => u.id === m.user_id)) continue;
+            next = [
+              ...next,
+              {
+                id: m.user_id,
+                name: m.display_name || m.username || "عضو",
+                username: m.username || `user-${m.user_id.slice(0, 8)}`,
+                grade: "—",
+                role:
+                  m.role === "admin" || m.role === "owner"
+                    ? "staff"
+                    : m.is_moderator
+                      ? "moderator"
+                      : "student",
+                status: null,
+                bio: "",
+                avatar: avatarFor(m.user_id),
+              },
+            ];
+            knownUserIds.current.add(m.user_id);
+          }
+          return next;
+        });
+        return members;
+      } catch {
+        return [];
+      }
+    },
+    reportMessage: (messageId) => {
+      const target = Object.values(messages)
+        .flat()
+        .find((m) => m.id === messageId);
+      const channelId = target
+        ? Object.keys(messages).find((k) => messages[k].some((m) => m.id === messageId))
+        : undefined;
+      const groupId = channelId ? groupIdBySlugRef.current.get(channelId) : undefined;
+      if (!groupId || !target) {
+        notify("تعذر إرسال البلاغ");
+        return;
+      }
+      void getSupabase()
+        .rpc("submit_community_report", {
+          p_group_id: groupId,
+          p_reported_user_id: target.authorId,
+          p_reason: "محتوى غير لائق",
+          p_message_id: messageId,
+        })
+        .then(({ data, error }) => {
+          const ok = !error && data?.success;
+          notify(
+            ok
+              ? "تم إرسال البلاغ، شكراً لك 🙏"
+              : data?.error === "already_reported"
+                ? "بلّغت عن هذه الرسالة من قبل"
+                : "تعذر إرسال البلاغ",
+          );
+        });
+    },
+    openCommunityChannel,
+    requestJoin,
+    openDmChannel,
+    blockDm: (convId) => {
+      void (async () => {
+        try {
+          const { data, error } = await getSupabase().rpc("dm_block", {
+            p_conversation_id: convId,
+          });
+          if (error) throw error;
+          if (data?.success === false) {
+            notify("تعذر حظر المستخدم");
+            return;
+          }
+          notify("تم حظر المستخدم — المحادثة اتقفلت 🔒");
+          await loadDm();
+        } catch {
+          notify("تعذر حظر المستخدم");
+        }
+      })();
+    },
+
+    forums,
+    markForumRead: (id) =>
+      setForums((prev) =>
+        prev.some((f) => f.id === id && f.unread > 0)
+          ? prev.map((f) => (f.id === id ? { ...f, unread: 0 } : f))
+          : prev,
+      ),
+    questions,
+    threads,
+    threadMessages: threadMsgs,
+    openThread,
+    addQuestion: async ({ title, body, forumId }) => {
+      const groupId = groupIdBySlugRef.current.get(forumId);
+      if (!groupId || !UUID_RE.test(meId)) {
+        notify("المنتدى غير متاح حاليًا");
+        return null;
+      }
+      try {
+        const thread = await communityCreateThread(groupId, title);
+        const detail = body.trim();
+        if (detail) {
+          // The question body is the thread's first message.
+          try {
+            await communitySendMessage({
+              groupId,
+              content: detail,
+              threadId: thread.id,
+            });
+          } catch {
+            /* title posted; body failed — user can add details as a reply */
+          }
+        }
+        notify("تم نشر سؤالك 🚀");
+        await refreshThreads();
+        return thread.id;
+      } catch (e) {
+        notify(
+          e instanceof CommunityApiError
+            ? (COMMUNITY_ERROR_MESSAGES[e.code] ?? COMMUNITY_ERROR_MESSAGES.unknown)
+            : "تعذر نشر السؤال، حاول مرة أخرى",
+        );
+        return null;
+      }
+    },
+    addAnswer: (questionId, text) => {
+      const thread = threads.find((t) => t.id === questionId);
+      if (!thread || !UUID_RE.test(meId)) return;
+      void (async () => {
+        try {
+          const row = await communitySendMessage({
+            groupId: thread.group_id,
+            content: text,
+            threadId: thread.id,
+          });
+          const msg = rowToUiMessage(row, (await fetchReactions([row.id]))[row.id]);
+          setUsers((prev) =>
+            prev.some((u) => u.id === msg.authorId)
+              ? prev
+              : [...prev, userFromMessageRow(row)],
+          );
+          knownUserIds.current.add(row.sender_id);
+          const cur = threadMsgsRef.current[thread.id] ?? [];
+          if (!cur.some((m) => m.id === msg.id)) {
+            threadMsgsRef.current = { ...threadMsgsRef.current, [thread.id]: [...cur, msg] };
+            setThreadMsgs(threadMsgsRef.current);
+          }
+          setThreads((prev) =>
+            prev.map((t) =>
+              t.id === thread.id
+                ? { ...t, reply_count: (t.reply_count ?? 0) + 1, last_reply_at: row.created_at }
+                : t,
+            ),
+          );
+        } catch (e) {
+          notify(
+            e instanceof CommunityApiError
+              ? (COMMUNITY_ERROR_MESSAGES[e.code] ?? COMMUNITY_ERROR_MESSAGES.unknown)
+              : "تعذر إرسال الإجابة",
+          );
+        }
+      })();
+    },
+    toggleThreadSolved: (threadId) => {
+      const thread = threads.find((t) => t.id === threadId);
+      if (!thread) return;
+      const next = !thread.is_solved;
+      void (async () => {
+        try {
+          const updated = await communitySolveThread(threadId, next);
+          const solved = updated ? updated.is_solved : next;
+          setThreads((prev) =>
+            prev.map((t) => (t.id === threadId ? { ...t, is_solved: solved } : t)),
+          );
+          notify(solved ? "تم تعليم السؤال كمحلول ✅" : "تم إعادة فتح السؤال");
+        } catch (e) {
+          notify(
+            e instanceof CommunityApiError && e.code === "forbidden"
+              ? "التعليم كحل لصاحب السؤال أو فريق الإشراف فقط"
+              : "تعذر تحديث حالة السؤال",
+          );
+        }
+      })();
+    },
+
+    dmRequests,
+    dmConversations: dmConvs,
+    acceptRequest: (id) => {
+      void (async () => {
+        try {
+          const { data, error } = await getSupabase().rpc("vertex_dm_respond", {
+            p_conversation_id: id,
+            p_accept: true,
+          });
+          if (error) throw error;
+          if (data?.success === false) {
+            notify("تعذر قبول الطلب — مش طلب وارد ليك");
+            return;
+          }
+          notify("تم قبول طلب المراسلة — المحادثة اتفتحت ✅");
+          await loadDm();
+        } catch {
+          notify("تعذر قبول الطلب");
+        }
+      })();
+    },
+    declineRequest: (id) => {
+      void (async () => {
+        try {
+          const { data, error } = await getSupabase().rpc("vertex_dm_respond", {
+            p_conversation_id: id,
+            p_accept: false,
+          });
+          if (error) throw error;
+          if (data?.success === false) {
+            notify("تعذر رفض الطلب");
+            return;
+          }
+          await loadDm();
+        } catch {
+          notify("تعذر رفض الطلب");
+        }
+      })();
+    },
+    joinByCode: () => {
+      notify("ابدأ المحادثة من صفحة الملف الشخصي لأي عضو");
+      return false;
+    },
+    requestDm: (userId) => {
+      if (userId === meId) {
+        notify("دي محادثتك مع نفسك 😄");
+        return;
+      }
+      for (const c of dmConvRef.current.values()) {
+        if (c.partner_id !== userId) continue;
+        if (c.status === "blocked") {
+          notify("المحادثة مع العضو ده محظورة");
+          return;
+        }
+        if (c.status !== "rejected") {
+          notify("عندك محادثة مع العضو ده بالفعل");
+          return;
+        }
+      }
+      void (async () => {
+        try {
+          const { data, error } = await getSupabase().rpc("dm_request_chat", {
+            p_user_id: userId,
+          });
+          if (error) throw error;
+          if (data?.success === false) {
+            notify("تعذر إرسال طلب المراسلة");
+            return;
+          }
+          notify("تم إرسال طلب المراسلة — هيوصلك رد لما يتقبل ✉️");
+          await loadDm();
+        } catch {
+          notify("تعذر إرسال طلب المراسلة");
+        }
+      })();
+    },
+
+    soundOn,
+    setSoundOn: (v) => {
+      setSoundOnState(v);
+      try {
+        localStorage.setItem(LS.sound, v ? "1" : "0");
+      } catch {}
+    },
+    theme,
+    setTheme: (t) => {
+      setThemeState(t);
+      try {
+        localStorage.setItem(LS.theme, t);
+      } catch {}
+    },
+    notifPermission,
+    requestNotifications: async () => {
+      if (typeof Notification === "undefined") return;
+      try {
+        const res = await Notification.requestPermission();
+        setNotifPermission(res as NotifPermission);
+        if (res === "granted") notify("تم تفعيل إشعارات المتصفح 🔔");
+      } catch {
+        /* ignored */
+      }
+    },
+
+    sheet,
+    openSheet: (s) => setSheet(s),
+    closeSheet: () => setSheet(null),
+    profileId,
+    openProfile: (id) => setProfileId(id),
+    closeProfile: () => setProfileId(null),
+
+    query,
+    setQuery,
+
+    toast,
+    notify,
+  };
+
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}
+
+export function useApp() {
+  const ctx = useContext(Ctx);
+  if (!ctx) throw new Error("useApp must be used inside <AppProvider>");
+  return ctx;
+}

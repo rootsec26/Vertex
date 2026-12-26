@@ -1,0 +1,165 @@
+@import "tailwindcss";
+
+/* ---------- Design tokens (Vertex — Obsidian) ---------- */
+@theme inline {
+  --color-bg: var(--bg);
+  --color-side: var(--side);
+  --color-surface: var(--surface);
+  --color-elev: var(--elev);
+  --color-line: var(--line);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-ok: var(--ok);
+  --font-sans: "IBM Plex Sans Arabic", "Cairo", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+:root,
+[data-theme="dark"] {
+  --bg: #090c12;
+  --side: #0e131d;
+  --surface: #131a26;
+  --elev: #1a2233;
+  --line: rgba(255, 255, 255, 0.06);
+  --fg: #e8eaf2;
+  --muted: #8b93a7;
+  --accent: #5e6ad2;
+  --accent-strong: #6366f1;
+  --ok: #34d399;
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --bg: #f4f6fb;
+  --side: #ffffff;
+  --surface: #ffffff;
+  --elev: #eef1f8;
+  --line: rgba(15, 23, 42, 0.08);
+  --fg: #0f172a;
+  --muted: #5b6579;
+  --accent: #4f46e5;
+  --accent-strong: #4338ca;
+  --ok: #059669;
+  color-scheme: light;
+}
+
+html,
+body {
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  overscroll-behavior: none;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.22) transparent;
+}
+
+::selection {
+  background: rgba(99, 102, 241, 0.35);
+}
+
+/* ---------- Motion ---------- */
+@keyframes sheet-up {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes flash {
+  0%,
+  100% {
+    background-color: transparent;
+  }
+  30% {
+    background-color: rgba(99, 102, 241, 0.22);
+  }
+}
+@keyframes msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+@keyframes glow-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.animate-sheet-up {
+  animation: sheet-up 0.22s ease-out;
+}
+.animate-fade {
+  animation: fade-in 0.18s ease-out;
+}
+.animate-msg-in {
+  animation: msg-in 0.25s cubic-bezier(0.21, 1.02, 0.73, 1) both;
+}
+.flash-msg {
+  animation: flash 1.4s ease-out;
+  border-radius: 1rem;
+}
+
+/* Skeleton shimmer for loading states */
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--elev) 70%, transparent) 25%,
+    color-mix(in srgb, var(--elev) 45%, var(--line)) 50%,
+    color-mix(in srgb, var(--elev) 70%, transparent) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.6s linear infinite;
+  border-radius: 0.5rem;
+}
+
+.glass {
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.bg-grid {
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.06) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: radial-gradient(ellipse at center, black 30%, transparent 75%);
+  -webkit-mask-image: radial-gradient(ellipse at center, black 30%, transparent 75%);
+}
