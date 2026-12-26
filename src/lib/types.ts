@@ -91,6 +91,8 @@ export interface Message {
   deleted?: boolean;
   /** edited after sending (community_messages.is_edited) */
   edited?: boolean;
+  /** queued locally in the outbox, awaiting connectivity (⏳) */
+  pending?: boolean;
 }
 
 export type SubjectKey =

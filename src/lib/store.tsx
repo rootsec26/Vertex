@@ -46,6 +46,16 @@ import {
   type CommunityThread,
 } from "./community-api";
 import { messageTime } from "./utils";
+import {
+  isOffline,
+  newClientId,
+  offlineDel,
+  offlineGet,
+  offlineSet,
+  outboxAdd,
+  outboxAll,
+  outboxRemove,
+} from "./offlineCache";
 import { vertexMonitor } from "./vertexMonitor";
 import type {
   AvatarPreset,
@@ -438,6 +448,22 @@ function reactionsToMap(rows: ReactionRow[]): Record<string, string[]> {
   return map;
 }
 
+/** Persisted app snapshot for instant offline load (IndexedDB `kv`). */
+interface OfflineSnapshot {
+  userId: string;
+  meId: string;
+  users: User[];
+  channels: Channel[];
+  messages: Record<string, Message[]>;
+  forums: Forum[];
+  threads: CommunityThread[];
+  threadMsgs: Record<string, Message[]>;
+  dmConvs: DmConvRow[];
+  forumGroups: { id: string; slug: string; name: string; description: string }[];
+  /** community group slug -> group uuid (needed to queue sends offline) */
+  groupIdBySlug: [string, string][];
+}
+
 const DM_CHANNELS = CHANNELS.filter((c) => c.kind === "dm");
 const DM_MESSAGES: Record<string, Message[]> = Object.fromEntries(
   Object.entries(MESSAGES).filter(([k]) => k.startsWith("dm_")),
@@ -585,6 +611,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const groupIdBySlugRef = useRef<Map<string, string>>(new Map());
   const loadedGroupsRef = useRef<Set<string>>(new Set());
   const threadMsgsRef = useRef<Record<string, Message[]>>({});
+  const outboxFlushingRef = useRef(false);
 
   useEffect(() => {
     authUserRef.current = session?.user ?? null;
@@ -1187,6 +1214,143 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [loadDm],
   );
 
+  /** Restore the last-known snapshot from IndexedDB for instant offline paint. */
+  const hydrateOffline = useCallback(async (userId: string) => {
+    const snap = await offlineGet<OfflineSnapshot>("snapshot");
+    if (!snap || snap.userId !== userId) return;
+    if (snap.users?.length) setUsers(snap.users);
+    if (snap.meId) setMeId(snap.meId);
+    if (snap.channels) setChannels(snap.channels);
+    if (snap.messages) setMessages(snap.messages);
+    if (snap.forums) setForums(snap.forums);
+    if (snap.threads) setThreads(snap.threads);
+    if (snap.threadMsgs) {
+      threadMsgsRef.current = snap.threadMsgs;
+      setThreadMsgs(snap.threadMsgs);
+    }
+    if (snap.dmConvs) {
+      setDmConvs(snap.dmConvs);
+      dmConvRef.current = new Map(snap.dmConvs.map((c) => [c.id, c]));
+    }
+    const fg = snap.forumGroups ?? [];
+    forumGroupsRef.current = fg;
+    setForumGroups(fg);
+    if (snap.groupIdBySlug?.length) {
+      groupIdBySlugRef.current = new Map(snap.groupIdBySlug);
+      slugByGroupIdRef.current = new Map(
+        snap.groupIdBySlug.map(([slug, gid]) => [gid, slug]),
+      );
+    }
+  }, []);
+
+  /**
+   * Flush the IndexedDB outbox in order. Stops on the first network failure
+   * (retried on the next `online` event); drops items rejected permanently.
+   */
+  const flushOutbox = useCallback(async () => {
+    if (outboxFlushingRef.current || isOffline() || !authUserRef.current) return;
+    outboxFlushingRef.current = true;
+    try {
+      const items = await outboxAll();
+      for (const item of items) {
+        const pendingId = `pending-${item.id}`;
+        const dropPending = () =>
+          setMessages((prev) => ({
+            ...prev,
+            [item.channelId]: (prev[item.channelId] ?? []).filter(
+              (m) => m.id !== pendingId,
+            ),
+          }));
+        try {
+          if (item.isDm) {
+            const { data, error } = await getSupabase().rpc("dm_send_message", {
+              p_conversation_id: item.channelId,
+              p_content: item.text,
+            });
+            if (error) throw error;
+            if (data?.success === false) throw new Error("dm_send_failed");
+            const row = data?.message as {
+              id: string;
+              sender_id: string;
+              content: string | null;
+              created_at: string;
+            } | null;
+            setMessages((prev) => {
+              const base = (prev[item.channelId] ?? []).filter(
+                (m) => m.id !== pendingId,
+              );
+              if (!row?.id || base.some((m) => m.id === row.id)) {
+                return { ...prev, [item.channelId]: base };
+              }
+              return {
+                ...prev,
+                [item.channelId]: [
+                  ...base,
+                  {
+                    id: row.id,
+                    authorId: row.sender_id,
+                    text: row.content ?? "",
+                    time: messageTime(row.created_at),
+                  },
+                ],
+              };
+            });
+          } else if (item.groupId) {
+            const row = await communitySendMessage({
+              groupId: item.groupId,
+              content: item.text,
+              replyToId: item.replyTo && UUID_RE.test(item.replyTo) ? item.replyTo : null,
+            });
+            const slug = slugByGroupIdRef.current.get(row.group_id) ?? item.channelId;
+            const msg = rowToUiMessage(row, (await fetchReactions([row.id]))[row.id]);
+            setUsers((prev) =>
+              prev.some((u) => u.id === msg.authorId)
+                ? prev
+                : [...prev, userFromMessageRow(row)],
+            );
+            knownUserIds.current.add(row.sender_id);
+            setMessages((prev) => {
+              const next: Record<string, Message[]> = { ...prev };
+              next[item.channelId] = (next[item.channelId] ?? []).filter(
+                (m) => m.id !== pendingId,
+              );
+              const target = slug === item.channelId ? next[item.channelId] : (next[slug] ?? []);
+              next[slug] = target.some((m) => m.id === msg.id) ? target : [...target, msg];
+              return next;
+            });
+          } else {
+            // No way to resolve the destination — drop rather than loop forever.
+            await outboxRemove(item.id);
+            dropPending();
+            continue;
+          }
+          await outboxRemove(item.id);
+        } catch (e) {
+          if (isOffline()) break;
+          const permanent =
+            (e instanceof CommunityApiError && e.code !== "unknown") ||
+            (e instanceof Error && e.message === "dm_send_failed");
+          if (permanent) {
+            await outboxRemove(item.id);
+            dropPending();
+            notify("تعذر إرسال رسالة محفوظة — راجع صلاحياتك في هذه المحادثة");
+            continue;
+          }
+          break; // transient failure — keep queued, retry on next `online`
+        }
+      }
+    } finally {
+      outboxFlushingRef.current = false;
+    }
+  }, [fetchReactions, notify, rowToUiMessage]);
+
+  // Flush pending messages as soon as connectivity returns.
+  useEffect(() => {
+    const onOnline = () => void flushOutbox();
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [flushOutbox]);
+
   // Supabase auth bootstrap + session tracking.
   useEffect(() => {
     let sb: SupabaseClient;
@@ -1199,9 +1363,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
 
     (async () => {
-      const { data } = await sb.auth.getSession();
+      let s: Session | null = null;
+      try {
+        const { data } = await sb.auth.getSession();
+        s = data.session;
+      } catch {
+        s = null;
+      }
       if (cancelled) return;
-      const s = data.session;
+      if (!s && isOffline()) {
+        // Offline with no usable session — restore the cached one so the app
+        // keeps showing stored data instead of bouncing to the login screen.
+        const cached = await offlineGet<Session>("session");
+        if (cancelled) return;
+        if (cached?.user) s = cached;
+      }
+      if (s) void offlineSet("session", s);
       setSession(s);
       setAuthed(!!s);
       if (s?.user) await fetchProfile(s.user);
@@ -1247,12 +1424,56 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setForums([]);
         return;
       }
-      const u = authUserRef.current;
-      if (u) void fetchProfile(u);
-      void loadCommunity();
-      void loadDm();
+      void (async () => {
+        // Instant paint from IndexedDB, then refresh from Supabase in background.
+        await hydrateOffline(sessionUserId);
+        const u = authUserRef.current;
+        if (u) void fetchProfile(u);
+        void loadCommunity();
+        void loadDm();
+        void flushOutbox();
+      })();
     });
-  }, [sessionUserId, fetchProfile, loadCommunity, loadDm]);
+  }, [
+    sessionUserId,
+    fetchProfile,
+    loadCommunity,
+    loadDm,
+    hydrateOffline,
+    flushOutbox,
+  ]);
+
+  // Debounced snapshot persistence — keeps IndexedDB fresh for offline opens.
+  useEffect(() => {
+    if (!sessionUserId) return;
+    const t = setTimeout(() => {
+      const snap: OfflineSnapshot = {
+        userId: sessionUserId,
+        meId,
+        users,
+        channels,
+        messages,
+        forums,
+        threads,
+        threadMsgs,
+        dmConvs,
+        forumGroups: forumGroupsRef.current,
+        groupIdBySlug: [...groupIdBySlugRef.current.entries()],
+      };
+      void offlineSet("snapshot", snap);
+    }, 1000);
+    return () => clearTimeout(t);
+  }, [
+    sessionUserId,
+    meId,
+    users,
+    channels,
+    messages,
+    forums,
+    threads,
+    threadMsgs,
+    dmConvs,
+  ]);
 
   // Realtime: live community_messages for every group.
   useEffect(() => {
@@ -1381,6 +1602,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       try {
         void getSupabase().auth.signOut();
       } catch {}
+      void offlineDel("session");
       profileLoadedFor.current = null;
       setSession(null);
       setAuthed(false);
@@ -1461,7 +1683,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     messages,
     sendMessage: (channelId, text, replyTo) => {
       const groupId = groupIdBySlugRef.current.get(channelId);
-      const dmConv = dmConvRef.current.get(channelId);
+      let dmConv: { status: string } | undefined = dmConvRef.current.get(channelId);
+      if (!groupId && !dmConv) {
+        // Offline the conv map may lag the channel list — trust the kind.
+        const ch = channels.find((c) => c.id === channelId);
+        if (ch?.kind === "dm") dmConv = { status: "active" };
+      }
       if (!groupId && !dmConv) {
         // Unknown channel — nothing to do.
         return;
@@ -1470,6 +1697,39 @@ export function AppProvider({ children }: { children: ReactNode }) {
         notify("بيانات حسابك لسه بتتحمل، جرب تاني بعد لحظة");
         return;
       }
+
+      // Queue locally (⏳) — flushed automatically when connectivity returns.
+      const enqueue = () => {
+        const clientId = newClientId();
+        const pendingMsg: Message = {
+          id: `pending-${clientId}`,
+          authorId: meId,
+          text,
+          time: messageTime(new Date().toISOString()),
+          replyTo,
+          pending: true,
+        };
+        setMessages((prev) => ({
+          ...prev,
+          [channelId]: [...(prev[channelId] ?? []), pendingMsg],
+        }));
+        void outboxAdd({
+          id: clientId,
+          channelId,
+          groupId: groupId ?? null,
+          isDm: !!dmConv,
+          text,
+          replyTo,
+          createdAt: new Date().toISOString(),
+        });
+        notify("أنت غير متصل — الرسالة هتتبعت تلقائياً عند عودة الإنترنت 📶");
+      };
+
+      if (isOffline()) {
+        enqueue();
+        return;
+      }
+
       if (dmConv) {
         // Verified 1:1 DM — only 'active' conversations accept messages.
         if (dmConv.status !== "active") {
@@ -1505,7 +1765,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
               return { ...prev, [channelId]: [...arr, msg] };
             });
           } catch {
-            notify("تعذر إرسال الرسالة، حاول مرة أخرى");
+            if (isOffline()) enqueue();
+            else notify("تعذر إرسال الرسالة، حاول مرة أخرى");
           }
         })();
         return;
@@ -1534,7 +1795,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
             return { ...prev, [slug]: [...arr, msg] };
           });
         } catch (e) {
-          if (e instanceof CommunityApiError) {
+          if (isOffline()) {
+            enqueue();
+          } else if (e instanceof CommunityApiError) {
             notify(COMMUNITY_ERROR_MESSAGES[e.code] ?? COMMUNITY_ERROR_MESSAGES.unknown);
           } else {
             notify("تعذر إرسال الرسالة، حاول مرة أخرى");

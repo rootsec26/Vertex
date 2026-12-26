@@ -3,6 +3,7 @@
 import {
   Check,
   CheckCheck,
+  Clock,
   Copy,
   CornerUpLeft,
   Download,
@@ -264,8 +265,14 @@ export function MessageBubble({
             >
               {message.pinned && <Pin size={11} className="-rotate-45" />}
               {message.edited && <span className="italic">(معدّلة)</span>}
+              {message.pending && (
+                <span title="في انتظار الاتصال — هتتبعت تلقائياً" className="inline-flex items-center gap-0.5 text-amber-400">
+                  <Clock size={11} className="animate-pulse" />
+                  معلّقة
+                </span>
+              )}
               {message.time}
-              {own && <CheckCheck size={13} />}
+              {own && !message.pending && <CheckCheck size={13} />}
             </div>
           </div>
 

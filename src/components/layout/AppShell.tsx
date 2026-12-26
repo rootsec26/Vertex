@@ -10,6 +10,7 @@ import { SettingsSheet } from "@/components/settings/SettingsSheet";
 import { LogoMark } from "@/components/ui/Logo";
 import { useApp } from "@/lib/store";
 import { BottomNav } from "./BottomNav";
+import { ConnectionBanner } from "./ConnectionBanner";
 import { Rail } from "./Rail";
 import { Sidebar } from "./Sidebar";
 import { Toast } from "./Toast";
@@ -62,6 +63,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       </div>
       {showBottomNav && <BottomNav />}
+      <ConnectionBanner />
 
       {sheet === "settings" && <SettingsSheet />}
       {sheet === "myProfile" && <MyProfileSheet />}
