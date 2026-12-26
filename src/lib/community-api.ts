@@ -148,16 +148,30 @@ export async function communitySendMessage(input: {
   mentionUsernames?: string[];
   mentionAll?: boolean;
   threadId?: string | null;
+  /** media attachment (community-files public URL) — switches to 'file' type */
+  mediaUrl?: string;
+  fileName?: string;
+  mimeType?: string;
+  fileSize?: number;
 }): Promise<CommunityGatewayMessage> {
+  const isMedia = !!input.mediaUrl;
   const data = await invokeGateway<{ message?: CommunityGatewayMessage }>({
     action: "send",
     p_group_id: input.groupId,
     p_content: input.content,
-    p_message_type: "text",
+    p_message_type: isMedia ? "file" : "text",
     p_reply_to_id: input.replyToId ?? null,
     p_mention_usernames: input.mentionUsernames ?? null,
     p_mention_all: input.mentionAll ?? false,
     p_thread_id: input.threadId ?? null,
+    ...(isMedia
+      ? {
+          p_media_url: input.mediaUrl,
+          p_file_name: input.fileName ?? null,
+          p_mime_type: input.mimeType ?? null,
+          p_file_size: input.fileSize ?? null,
+        }
+      : {}),
   });
   if (!data.message?.id) throw new CommunityApiError("unknown", "Message was not created");
   return data.message;

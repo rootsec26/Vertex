@@ -58,6 +58,12 @@ import {
   type OutboxPush,
 } from "./offlineCache";
 import { dispatchPush } from "./pushNotifications";
+import {
+  formatVoiceDuration,
+  parseVoiceMarker,
+  uploadVoiceNote,
+  voiceMarker,
+} from "./voiceNotes";
 import { vertexMonitor } from "./vertexMonitor";
 import type {
   AvatarPreset,
@@ -65,6 +71,7 @@ import type {
   DmRequest,
   Forum,
   Message,
+  Poll,
   Question,
   StatusKey,
   User,
@@ -107,6 +114,11 @@ interface AppCtx {
   markRead: (id: string) => void;
   messages: Record<string, Message[]>;
   sendMessage: (channelId: string, text: string, replyTo?: string) => void;
+  /** upload + send a recorded voice note (community groups & DMs) */
+  sendVoiceNote: (
+    channelId: string,
+    voice: { blob: Blob; mimeType: string; ext: string; durationSec: number },
+  ) => void;
   /** emoji quick reaction (❤️ 👍 😂 🔥 …) on a community message */
   toggleReaction: (messageId: string, emoji: string) => void;
   /** moderator: pin/unpin a message */
@@ -141,6 +153,15 @@ interface AppCtx {
   addQuestion: (q: { title: string; body: string; forumId: string }) => Promise<string | null>;
   /** post a reply inside a thread */
   addAnswer: (questionId: string, text: string) => void;
+  /** live polls keyed by their anchor message id (community groups only) */
+  polls: Record<string, Poll>;
+  /** create a poll: sends an anchor message then inserts community_polls */
+  createPoll: (
+    channelId: string,
+    q: { question: string; options: string[]; allowMultiple: boolean },
+  ) => Promise<boolean>;
+  /** cast/replace a vote on a poll (optimistic + realtime resync) */
+  votePoll: (pollId: string, optionIndex: number) => void;
   /** author/staff: mark a thread solved or reopen it */
   toggleThreadSolved: (threadId: string) => void;
 
@@ -464,6 +485,7 @@ interface OfflineSnapshot {
   forumGroups: { id: string; slug: string; name: string; description: string }[];
   /** community group slug -> group uuid (needed to queue sends offline) */
   groupIdBySlug: [string, string][];
+  polls?: Record<string, Poll>;
 }
 
 const DM_CHANNELS = CHANNELS.filter((c) => c.kind === "dm");
@@ -478,6 +500,31 @@ const DM_STATUS_TEXT: Record<string, string> = {
   rejected: "تم رفض طلب المحادثة",
   blocked: "المحادثة محظورة",
 };
+
+/** dm message row -> UI Message, resolving VOICE_NOTE|dur|url markers. */
+function dmRowToUiMessage(m: {
+  id: string;
+  sender_id: string;
+  content: string | null;
+  created_at: string;
+}): Message {
+  const marker = parseVoiceMarker(m.content ?? "");
+  if (marker) {
+    return {
+      id: m.id,
+      authorId: m.sender_id,
+      text: marker.url ? "" : "🎤 رسالة صوتية",
+      time: messageTime(m.created_at),
+      voice: marker.url ? { url: marker.url, duration: marker.duration } : undefined,
+    };
+  }
+  return {
+    id: m.id,
+    authorId: m.sender_id,
+    text: m.content ?? "",
+    time: messageTime(m.created_at),
+  };
+}
 
 function avatarFor(id: string): AvatarPreset {
   let h = 0;
@@ -548,6 +595,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [forums, setForums] = useState<Forum[]>([]);
   const [threads, setThreads] = useState<CommunityThread[]>([]);
   const [threadMsgs, setThreadMsgs] = useState<Record<string, Message[]>>({});
+  const [polls, setPolls] = useState<Record<string, Poll>>({});
   const [forumGroups, setForumGroups] = useState<
     { id: string; slug: string; name: string; description: string }[]
   >([]);
@@ -682,13 +730,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const raw = r.is_deleted ? "" : (r.content ?? "");
       // Fail-safe: if an envelope ever leaks through undecrypted, never crash.
       const safe = raw.startsWith("enc.aes256gcm.v1:") ? "[رسالة مشفرة]" : raw;
-      const text =
-        safe ||
-        (r.message_type && r.message_type !== "text"
-          ? r.file_name
-            ? `📎 ${r.file_name}`
-            : "📎 مرفق"
-          : "");
+      const marker = parseVoiceMarker(safe);
+      const voiceUrl = r.media_url ?? marker?.url ?? undefined;
+      const voice =
+        marker && voiceUrl ? { url: voiceUrl, duration: marker.duration } : undefined;
+      const text = voice
+        ? ""
+        : safe ||
+          (r.message_type && r.message_type !== "text"
+            ? r.file_name
+              ? `📎 ${r.file_name}`
+              : "📎 مرفق"
+            : "");
       return {
         id: r.id,
         authorId: r.sender_id,
@@ -699,6 +752,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         pinned: !!r.is_pinned,
         deleted: !!r.is_deleted,
         edited: !!r.is_edited,
+        voice,
       };
     },
     [],
@@ -1031,6 +1085,69 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [fetchReactions, getCommunityRows, handleThreadMessage, rowToUiMessage],
   );
 
+  /** Load polls + votes for one community group into `polls` (keyed by message id). */
+  const fetchPollsForGroup = useCallback(async (groupId: string) => {
+    try {
+      const sb = getSupabase();
+      const { data: pollRows, error } = await sb
+        .from("community_polls")
+        .select("id, message_id, group_id, creator_id, question, options, allow_multiple, created_at")
+        .eq("group_id", groupId);
+      if (error) return;
+      const rows = (pollRows ?? []) as {
+        id: string;
+        message_id: string;
+        group_id: string;
+        creator_id: string;
+        question: string;
+        options: string[];
+        allow_multiple: boolean;
+        created_at: string;
+      }[];
+      const ids = rows.map((p) => p.id);
+      const votesByPoll: Record<string, Record<number, string[]>> = {};
+      if (ids.length) {
+        const { data: voteRows } = await sb
+          .from("community_poll_votes")
+          .select("poll_id, user_id, option_index")
+          .in("poll_id", ids);
+        for (const v of (voteRows ?? []) as {
+          poll_id: string;
+          user_id: string;
+          option_index: number;
+        }[]) {
+          const bucket = (votesByPoll[v.poll_id] ??= {});
+          (bucket[v.option_index] ??= []).push(v.user_id);
+        }
+      }
+      setPolls((prev) => {
+        const next = { ...prev };
+        const seen = new Set<string>();
+        for (const p of rows) {
+          seen.add(p.message_id);
+          next[p.message_id] = {
+            id: p.id,
+            messageId: p.message_id,
+            groupId: p.group_id,
+            creatorId: p.creator_id,
+            question: p.question,
+            options: p.options ?? [],
+            allowMultiple: !!p.allow_multiple,
+            votes: votesByPoll[p.id] ?? {},
+            createdAt: p.created_at,
+          };
+        }
+        // Drop cached polls for this group's messages that no longer exist.
+        for (const [mid, poll] of Object.entries(next)) {
+          if (poll.groupId === groupId && !seen.has(mid)) delete next[mid];
+        }
+        return next;
+      });
+    } catch {
+      /* polls unavailable — chat still works */
+    }
+  }, []);
+
   /** Load (or reload) the decrypted message page for one community group. */
   const loadGroupMessages = useCallback(
     async (groupId: string, slug: string) => {
@@ -1058,11 +1175,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         for (const id of authors.keys()) knownUserIds.current.add(id);
         setMessages((prev) => ({ ...prev, [slug]: mapped }));
         loadedGroupsRef.current.add(slug);
+        void fetchPollsForGroup(groupId);
       } catch {
         /* gateway unreachable — keep whatever we have */
       }
     },
-    [fetchReactions, rowToUiMessage],
+    [fetchReactions, fetchPollsForGroup, rowToUiMessage],
   );
 
   /**
@@ -1187,12 +1305,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           });
           if (error || !data?.success) return;
           const rows = (data.messages ?? []) as DmMessageRow[];
-          const mapped: Message[] = rows.map((m) => ({
-            id: m.id,
-            authorId: m.sender_id,
-            text: m.content ?? "",
-            time: messageTime(m.created_at),
-          }));
+          const mapped: Message[] = rows.map(dmRowToUiMessage);
           setMessages((prev) => ({ ...prev, [convId]: mapped }));
           const status = (data.status as string) ?? conv.status;
           if (status !== conv.status) {
@@ -1243,6 +1356,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         snap.groupIdBySlug.map(([slug, gid]) => [gid, slug]),
       );
     }
+    if (snap.polls) setPolls(snap.polls);
   }, []);
 
   /**
@@ -1486,6 +1600,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         dmConvs,
         forumGroups: forumGroupsRef.current,
         groupIdBySlug: [...groupIdBySlugRef.current.entries()],
+        polls,
       };
       void offlineSet("snapshot", snap);
     }, 1000);
@@ -1500,6 +1615,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     threads,
     threadMsgs,
     dmConvs,
+    polls,
   ]);
 
   // Realtime: live community_messages for every group.
@@ -1536,6 +1652,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
         { event: "*", schema: "public", table: "community_threads" },
         () => void refreshThreads(),
       )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "community_polls" },
+        (p) => {
+          const row = (p.new ?? p.old) as { group_id?: string } | null;
+          if (row?.group_id) void fetchPollsForGroup(row.group_id);
+        },
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "community_poll_votes" },
+        (p) => {
+          const row = (p.new ?? p.old) as { poll_id?: string } | null;
+          if (!row?.poll_id) return;
+          void (async () => {
+            try {
+              const { data } = await sb
+                .from("community_polls")
+                .select("group_id")
+                .eq("id", row.poll_id)
+                .maybeSingle();
+              const gid = (data as { group_id?: string } | null)?.group_id;
+              if (gid) void fetchPollsForGroup(gid);
+            } catch {
+              /* ignore */
+            }
+          })();
+        },
+      )
       .subscribe();
 
     // DM realtime: new private messages + conversation status changes.
@@ -1554,12 +1699,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
           } | null;
           const convId = row?.conversation_id;
           if (!row?.id || !convId || !dmConvRef.current.has(convId)) return;
-          const msg: Message = {
+          const msg = dmRowToUiMessage({
             id: row.id,
-            authorId: row.sender_id ?? "",
-            text: row.content ?? "",
-            time: messageTime(row.created_at ?? new Date().toISOString()),
-          };
+            sender_id: row.sender_id ?? "",
+            content: row.content ?? null,
+            created_at: row.created_at ?? new Date().toISOString(),
+          });
           setMessages((prev) => {
             const arr = prev[convId] ?? [];
             if (arr.some((m) => m.id === msg.id)) return prev;
@@ -1580,7 +1725,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       void sb.removeChannel(channel);
       void sb.removeChannel(dmChannel);
     };
-  }, [sessionUserId, handleCommunityChange, refreshReactions, refreshThreads, loadDm]);
+  }, [sessionUserId, handleCommunityChange, refreshReactions, refreshThreads, loadDm, fetchPollsForGroup]);
 
   const me = useMemo(
     () => users.find((u) => u.id === meId) ?? users.find((u) => u.id === ME_ID)!,
@@ -1905,6 +2050,116 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       })();
     },
+    sendVoiceNote: (channelId, voice) => {
+      const groupId = groupIdBySlugRef.current.get(channelId);
+      let dmConv: { status: string } | undefined = dmConvRef.current.get(channelId);
+      if (!groupId && !dmConv) {
+        const ch = channels.find((c) => c.id === channelId);
+        if (ch?.kind === "dm") dmConv = { status: "active" };
+      }
+      if (!groupId && !dmConv) return;
+      if (!UUID_RE.test(meId)) {
+        notify("بيانات حسابك لسه بتتحمل، جرب تاني بعد لحظة");
+        return;
+      }
+      if (isOffline()) {
+        notify("سجّل تاني لما الاتصال يرجع — الصوتيات مش بتتحفظ في الطابور");
+        return;
+      }
+      const durationSec = Math.max(1, Math.round(voice.durationSec));
+      const pushBody = `🎤 رسالة صوتية (${formatVoiceDuration(durationSec)})`;
+      void (async () => {
+        const up = await uploadVoiceNote(voice, meId);
+        if (!up) {
+          notify("تعذر رفع الرسالة الصوتية، حاول مرة أخرى");
+          return;
+        }
+        try {
+          if (dmConv) {
+            if (dmConv.status !== "active") {
+              notify(DM_STATUS_TEXT[dmConv.status] ?? "المحادثة غير مفعّلة بعد");
+              return;
+            }
+            const marker = voiceMarker(durationSec, up.url);
+            const { data, error } = await getSupabase().rpc("dm_send_message", {
+              p_conversation_id: channelId,
+              p_content: marker,
+            });
+            if (error) throw error;
+            if (data?.success === false) {
+              notify("تعذر إرسال الرسالة");
+              return;
+            }
+            const row = data.message as {
+              id: string;
+              sender_id: string;
+              content: string | null;
+              created_at: string;
+            };
+            const msg = dmRowToUiMessage({
+              id: row.id,
+              sender_id: row.sender_id,
+              content: row.content ?? marker,
+              created_at: row.created_at,
+            });
+            setMessages((prev) => {
+              const arr = prev[channelId] ?? [];
+              if (arr.some((m) => m.id === msg.id)) return prev;
+              return { ...prev, [channelId]: [...arr, msg] };
+            });
+            const partnerId = dmConvRef.current.get(channelId)?.partner_id;
+            if (partnerId) {
+              pushNotify({
+                userIds: [partnerId],
+                title: "رسالة خاصة جديدة",
+                body: pushBody,
+                url: `/chat/${channelId}`,
+                tag: `dm-${channelId}`,
+              });
+            }
+            return;
+          }
+          if (!groupId) return;
+          const row = await communitySendMessage({
+            groupId,
+            content: voiceMarker(durationSec),
+            mediaUrl: up.url,
+            fileName: `voice-note.${voice.ext}`,
+            mimeType: voice.mimeType || "audio/webm",
+            fileSize: voice.blob.size,
+          });
+          const slug = slugByGroupIdRef.current.get(row.group_id) ?? channelId;
+          const msg = rowToUiMessage(row, (await fetchReactions([row.id]))[row.id]);
+          setUsers((prev) =>
+            prev.some((u) => u.id === msg.authorId)
+              ? prev
+              : [...prev, userFromMessageRow(row)],
+          );
+          knownUserIds.current.add(row.sender_id);
+          setMessages((prev) => {
+            const arr = prev[slug] ?? [];
+            if (arr.some((m) => m.id === msg.id)) return prev;
+            return { ...prev, [slug]: [...arr, msg] };
+          });
+          const ch = channels.find((c) => c.id === slug);
+          if (ch?.kind === "official") {
+            pushNotify({
+              broadcast: true,
+              title: "إعلان رسمي جديد",
+              body: pushBody,
+              url: `/chat/${slug}`,
+              tag: `official-${slug}`,
+            });
+          }
+        } catch (e) {
+          if (e instanceof CommunityApiError) {
+            notify(COMMUNITY_ERROR_MESSAGES[e.code] ?? COMMUNITY_ERROR_MESSAGES.unknown);
+          } else {
+            notify("تعذر إرسال الرسالة الصوتية، حاول مرة أخرى");
+          }
+        }
+      })();
+    },
     toggleReaction: (messageId, emoji) => {
       const target = Object.values(messages)
         .flat()
@@ -2211,7 +2466,152 @@ export function AppProvider({ children }: { children: ReactNode }) {
     questions,
     threads,
     threadMessages: threadMsgs,
+    polls,
     openThread,
+    createPoll: async (channelId, q) => {
+      const groupId = groupIdBySlugRef.current.get(channelId);
+      if (!groupId || !UUID_RE.test(meId)) {
+        notify("الاستطلاعات متاحة في الجروبات والقنوات فقط");
+        return false;
+      }
+      const question = q.question.trim().slice(0, 300);
+      const options = q.options.map((o) => o.trim()).filter(Boolean).slice(0, 6);
+      if (question.length < 3 || options.length < 2) {
+        notify("اكتب سؤالاً واضحاً وخيارين على الأقل");
+        return false;
+      }
+      try {
+        const row = await communitySendMessage({
+          groupId,
+          content: "📊 استطلاع رأي",
+        });
+        const sb = getSupabase();
+        const { data, error } = await sb
+          .from("community_polls")
+          .insert({
+            message_id: row.id,
+            group_id: groupId,
+            creator_id: meId,
+            question,
+            options,
+            allow_multiple: !!q.allowMultiple,
+          })
+          .select("id, message_id, group_id, creator_id, question, options, allow_multiple, created_at")
+          .single();
+        if (error) throw error;
+        const p = data as {
+          id: string;
+          message_id: string;
+          group_id: string;
+          creator_id: string;
+          question: string;
+          options: string[];
+          allow_multiple: boolean;
+          created_at: string;
+        };
+        setPolls((prev) => ({
+          ...prev,
+          [p.message_id]: {
+            id: p.id,
+            messageId: p.message_id,
+            groupId: p.group_id,
+            creatorId: p.creator_id,
+            question: p.question,
+            options: p.options ?? [],
+            allowMultiple: !!p.allow_multiple,
+            votes: {},
+            createdAt: p.created_at,
+          },
+        }));
+        const slug = slugByGroupIdRef.current.get(groupId) ?? channelId;
+        const msg = rowToUiMessage(row, (await fetchReactions([row.id]))[row.id]);
+        setUsers((prev) =>
+          prev.some((u) => u.id === msg.authorId) ? prev : [...prev, userFromMessageRow(row)],
+        );
+        knownUserIds.current.add(row.sender_id);
+        setMessages((prev) => {
+          const arr = prev[slug] ?? [];
+          if (arr.some((m) => m.id === msg.id)) return prev;
+          return { ...prev, [slug]: [...arr, msg] };
+        });
+        notify("تم نشر الاستطلاع 📊");
+        return true;
+      } catch (e) {
+        notify(
+          e instanceof CommunityApiError
+            ? (COMMUNITY_ERROR_MESSAGES[e.code] ?? COMMUNITY_ERROR_MESSAGES.unknown)
+            : "تعذر نشر الاستطلاع، حاول مرة أخرى",
+        );
+        return false;
+      }
+    },
+    votePoll: (pollId, optionIndex) => {
+      const poll = Object.values(polls).find((p) => p.id === pollId);
+      if (!poll || !UUID_RE.test(meId)) return;
+      const mine = poll.votes[optionIndex] ?? [];
+      const hadVote = mine.includes(meId);
+      const patchVotes = (votes: Poll["votes"]) => {
+        const next: Poll["votes"] = {};
+        for (const [idx, users] of Object.entries(votes)) {
+          const filtered = users.filter((u) => u !== meId);
+          if (filtered.length) next[Number(idx)] = filtered;
+        }
+        if (!hadVote) {
+          next[optionIndex] = [...(next[optionIndex] ?? []), meId];
+        } else if (poll.allowMultiple) {
+          // toggled off — removed above, don't re-add
+        } else {
+          // single-choice: re-selecting same option keeps it removed? No —
+          // hadVote means it was selected; keep it selected (no-op).
+          next[optionIndex] = [...(next[optionIndex] ?? []), meId];
+        }
+        return next;
+      };
+      setPolls((prev) => {
+        const next = { ...prev };
+        for (const [mid, p] of Object.entries(next)) {
+          if (p.id === pollId) next[mid] = { ...p, votes: patchVotes(p.votes) };
+        }
+        return next;
+      });
+      void (async () => {
+        try {
+          const sb = getSupabase();
+          if (!poll.allowMultiple) {
+            // single choice: wipe my votes, then insert the new pick
+            // (re-clicking the same option = keep it).
+            if (!hadVote) {
+              await sb
+                .from("community_poll_votes")
+                .delete()
+                .eq("poll_id", pollId)
+                .eq("user_id", meId);
+              await sb.from("community_poll_votes").insert({
+                poll_id: pollId,
+                user_id: meId,
+                option_index: optionIndex,
+              });
+            }
+          } else if (hadVote) {
+            await sb
+              .from("community_poll_votes")
+              .delete()
+              .eq("poll_id", pollId)
+              .eq("user_id", meId)
+              .eq("option_index", optionIndex);
+          } else {
+            await sb.from("community_poll_votes").insert({
+              poll_id: pollId,
+              user_id: meId,
+              option_index: optionIndex,
+            });
+          }
+        } catch {
+          /* realtime resync below restores truth */
+        }
+        void fetchPollsForGroup(poll.groupId);
+      })();
+    },
     addQuestion: async ({ title, body, forumId }) => {
       const groupId = groupIdBySlugRef.current.get(forumId);
       if (!groupId || !UUID_RE.test(meId)) {

@@ -93,6 +93,22 @@ export interface Message {
   edited?: boolean;
   /** queued locally in the outbox, awaiting connectivity (⏳) */
   pending?: boolean;
+  /** voice note attachment (community-files / DM marker) */
+  voice?: { url: string; duration: number };
+}
+
+/** Live poll anchored to a community message (community_polls). */
+export interface Poll {
+  id: string;
+  messageId: string;
+  groupId: string;
+  creatorId: string;
+  question: string;
+  options: string[];
+  allowMultiple: boolean;
+  /** optionIndex -> user ids who voted for it */
+  votes: Record<number, string[]>;
+  createdAt: string;
 }
 
 export type SubjectKey =

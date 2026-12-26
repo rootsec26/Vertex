@@ -320,6 +320,8 @@ export function ChatRoom() {
       ) : (
         <Composer
           key={channel.id}
+          channelId={channel.id}
+          allowPoll={channel.kind !== "dm"}
           replyTo={replyTo}
           onCancelReply={() => setReplyTo(null)}
           onSend={(text) => {

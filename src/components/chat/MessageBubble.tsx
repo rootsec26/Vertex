@@ -23,7 +23,9 @@ import { RoleBadge } from "@/components/ui/Badges";
 import { UserName } from "@/components/ui/UserName";
 import { useApp } from "@/lib/store";
 import type { Message } from "@/lib/types";
+import { PollCard } from "./PollCard";
 import { RichText } from "./RichText";
+import { VoicePlayer } from "./VoicePlayer";
 
 // Must match the server whitelist in toggle_community_reaction.
 const QUICK_EMOJIS = ["❤️", "👍", "✅", "💡"];
@@ -63,6 +65,7 @@ export function MessageBubble({
     editMessage,
     muteMember,
     reportMessage,
+    polls,
   } = useApp();
   const [menuOpen, setMenuOpen] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -101,8 +104,10 @@ export function MessageBubble({
   const reactions = Object.entries(message.reactions ?? {}).filter(([, ids]) => ids.length > 0);
 
   const isDm = channel?.kind === "dm";
+  const poll = polls[message.id];
   // Senders may edit/delete their own community messages; DMs have no edit RPC.
-  const canEditOwn = own && !isDm && !message.deleted;
+  // Voice notes can't be edited (the marker + media url must stay intact).
+  const canEditOwn = own && !isDm && !message.deleted && !message.voice;
 
   const saveEdit = () => {
     const t = draft.trim();
@@ -189,7 +194,9 @@ export function MessageBubble({
                     ? "رسالة محذوفة"
                     : replyTarget.attachment
                       ? `📄 ${replyTarget.attachment.name}`
-                      : replyTarget.text}
+                      : replyTarget.voice
+                        ? "🎤 رسالة صوتية"
+                        : replyTarget.text}
                 </span>
               </button>
             )}
@@ -228,6 +235,12 @@ export function MessageBubble({
                   </button>
                 </div>
               </div>
+            ) : message.voice ? (
+              <VoicePlayer
+                url={message.voice.url}
+                duration={message.voice.duration}
+                own={own}
+              />
             ) : (
               <p className="whitespace-pre-wrap break-words text-[14.5px] leading-7">
                 <RichText text={message.text} onAccent={own} />
@@ -257,6 +270,8 @@ export function MessageBubble({
                 </button>
               </div>
             )}
+
+            {poll && <PollCard poll={poll} own={own} />}
 
             <div
               className={`mt-0.5 flex items-center justify-end gap-1 text-[10.5px] ${
