@@ -54,14 +54,14 @@ export function Sidebar() {
   const Tip = ({ label, children }: { label: string; children: ReactNode }) => (
     <span className="group relative flex">
       {children}
-      <span className="pointer-events-none absolute right-full top-1/2 z-50 mr-2 -translate-y-1/2 whitespace-nowrap rounded-lg border border-line bg-elev px-2.5 py-1 text-[11px] font-medium text-fg opacity-0 shadow-xl transition-opacity duration-150 group-hover:opacity-100">
+      <span className="pointer-events-none absolute right-full top-1/2 z-[100] mr-2 -translate-y-1/2 whitespace-nowrap rounded-lg border border-white/10 bg-elev/95 px-2.5 py-1 text-[11px] font-medium text-fg opacity-0 shadow-2xl backdrop-blur-xl transition-opacity duration-150 group-hover:opacity-100">
         {label}
       </span>
     </span>
   );
 
   return (
-    <aside className="hidden w-[64px] shrink-0 flex-col items-center gap-2 border-line bg-side/80 py-4 backdrop-blur-xl lg:flex">
+    <aside className="relative z-50 hidden w-[64px] shrink-0 flex-col items-center gap-2 overflow-visible border-line bg-side/80 py-4 backdrop-blur-xl lg:flex">
       <nav className="flex min-h-0 flex-1 flex-col items-center gap-2">
         <Tip label="المحادثات">
           <Link href="/" className={itemCls(pathname === "/")}>
@@ -116,7 +116,7 @@ export function Sidebar() {
             </button>
           </Tip>
           {moreOpen && (
-            <div className="animate-fade absolute bottom-0 right-full z-40 mr-2 w-52 overflow-hidden rounded-2xl border border-line bg-elev shadow-2xl shadow-black/50">
+            <div className="animate-fade absolute bottom-0 right-full z-[100] mr-2 w-52 overflow-hidden rounded-2xl border border-white/10 bg-elev/95 shadow-2xl shadow-black/60 backdrop-blur-xl">
               <button
                 onClick={go(() => openSheet("myProfile"))}
                 className="flex w-full items-center gap-2.5 px-4 py-3 text-start text-sm font-medium text-fg transition hover:bg-surface"
