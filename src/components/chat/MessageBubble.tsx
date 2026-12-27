@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Avatar } from "@/components/ui/Avatar";
-import { RoleBadge } from "@/components/ui/Badges";
+import { RoleBadge, XpBadge } from "@/components/ui/Badges";
 import { UserName } from "@/components/ui/UserName";
 import { useApp } from "@/lib/store";
 import type { Message } from "@/lib/types";
@@ -73,6 +73,7 @@ export function MessageBubble({
     reportMessage,
     unsaveMessage,
     polls,
+    getUserXp,
   } = useApp();
   const [menuOpen, setMenuOpen] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -110,6 +111,7 @@ export function MessageBubble({
   const isMod = channel?.canModerateHere ?? canModerate(me);
   const replyAuthor = replyTarget ? getUser(replyTarget.authorId) : undefined;
   const reactions = Object.entries(message.reactions ?? {}).filter(([, ids]) => ids.length > 0);
+  const authorXp = getUserXp(author.id)?.xp ?? 0;
 
   const isDm = channel?.kind === "dm";
   const canUseVault = !!channel && channel.kind !== "dm";
@@ -180,6 +182,7 @@ export function MessageBubble({
               <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1">
                 <UserName user={author} className="text-[13px] text-accent" />
                 <RoleBadge role={author.role} />
+                <XpBadge xp={authorXp} />
               </div>
             )}
 

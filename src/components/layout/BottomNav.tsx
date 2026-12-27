@@ -1,6 +1,6 @@
 "use client";
 
-import { HelpCircle, MessageSquare, Settings, UserRound } from "lucide-react";
+import { HelpCircle, MessageSquare, Settings, Timer, UserRound } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useApp } from "@/lib/store";
@@ -40,6 +40,10 @@ export function BottomNav() {
         </span>
         الأسئلة
       </Link>
+      <button onClick={() => openSheet("focus")} className={`${base} ${off}`}>
+        <Timer size={22} />
+        تركيز
+      </button>
       <button onClick={() => openSheet("myProfile")} className={`${base} ${off}`}>
         <UserRound size={22} />
         ملفي

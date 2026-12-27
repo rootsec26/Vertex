@@ -1,4 +1,4 @@
-import { BadgeCheck, CheckCircle2 } from "lucide-react";
+import { BadgeCheck, CheckCircle2, Crown, Sparkles, Star } from "lucide-react";
 import { ROLE_META, STATUS_META, SUBJECT_META } from "@/lib/constants";
 import type { Role, StatusKey, SubjectKey } from "@/lib/types";
 
@@ -52,6 +52,34 @@ export function SolvedBadge({ label = "تم الحل" }: { label?: string }) {
       <CheckCircle2 size={12} />✅ {label}
     </span>
   );
+}
+
+export function XpBadge({ xp }: { xp: number }) {
+  if (xp >= 500) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-300/60 bg-emerald-400/20 px-2 py-0.5 text-[11px] font-bold leading-none text-emerald-100 shadow-[0_0_12px_rgba(16,185,129,0.35)]">
+        <Crown size={12} />
+        بطل الدفعة
+      </span>
+    );
+  }
+  if (xp >= 200) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-300/45 bg-emerald-400/15 px-2 py-0.5 text-[11px] font-semibold leading-none text-emerald-200">
+        <Star size={12} className="fill-current" />
+        نجم الجروب
+      </span>
+    );
+  }
+  if (xp >= 50) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[11px] font-medium leading-none text-emerald-300/90">
+        <Sparkles size={12} />
+        مساعد نشط
+      </span>
+    );
+  }
+  return null;
 }
 
 export function UnreadBadge({ count, muted }: { count: number; muted?: boolean }) {

@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, Ban, Bell, BellOff, Info, Lock, MoreHorizontal, RefreshCw, Search, Star, TriangleAlert, UserPlus, X } from "lucide-react";
+import { ArrowRight, Ban, Bell, BellOff, Info, Lock, MoreHorizontal, RefreshCw, Search, Star, TriangleAlert, Trophy, UserPlus, X } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -12,6 +12,7 @@ import { formatCount } from "@/lib/utils";
 import { ChannelInfoSheet } from "./ChannelInfoSheet";
 import { Composer } from "./Composer";
 import { HashtagResultsSheet } from "./HashtagResultsSheet";
+import { LeaderboardSheet } from "./LeaderboardSheet";
 import { MessageBubble } from "./MessageBubble";
 import { SavedVaultSheet } from "./SavedVaultSheet";
 import { normalizeHashtag } from "@/lib/hashtags";
@@ -28,6 +29,7 @@ export function ChatRoom() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [chatQuery, setChatQuery] = useState("");
   const [vaultOpen, setVaultOpen] = useState(false);
+  const [leaderboardOpen, setLeaderboardOpen] = useState(false);
   const [hashtag, setHashtag] = useState<{
     tag: string;
     results: Message[];
@@ -185,6 +187,16 @@ export function ChatRoom() {
         >
           <Search size={19} />
         </button>
+        {channel.kind !== "dm" && (
+          <button
+            onClick={() => setLeaderboardOpen(true)}
+            aria-label="لوحة المتصدرين"
+            className="flex h-10 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-muted transition hover:bg-elev hover:text-fg"
+          >
+            <Trophy size={18} className="text-amber-300" />
+            <span className="hidden sm:inline">المتصدرين</span>
+          </button>
+        )}
         {channel.kind !== "dm" && (
           <button
             onClick={() => setVaultOpen(true)}
@@ -434,6 +446,9 @@ export function ChatRoom() {
         />
       )}
 
+      {leaderboardOpen && channel.kind !== "dm" && (
+        <LeaderboardSheet onClose={() => setLeaderboardOpen(false)} />
+      )}
       {vaultOpen && channel.kind !== "dm" && (
         <SavedVaultSheet
           channel={channel}

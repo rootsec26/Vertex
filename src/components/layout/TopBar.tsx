@@ -1,6 +1,6 @@
 "use client";
 
-import { Bell, Maximize, Minimize, Moon, Search, Sun, X } from "lucide-react";
+import { Bell, Maximize, Minimize, Moon, Search, Sun, Timer, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { LogoMark } from "@/components/ui/Logo";
 import { useApp } from "@/lib/store";
@@ -79,6 +79,9 @@ export function TopBar() {
       </div>
 
       <div className="flex shrink-0 items-center gap-1">
+        <button onClick={() => openSheet("focus")} aria-label="غرفة التركيز" className={iconBtn}>
+          <Timer size={19} />
+        </button>
         <button onClick={() => openSheet("settings")} aria-label="الإشعارات" className={`relative ${iconBtn}`}>
           <Bell size={19} />
           {unread > 0 && (

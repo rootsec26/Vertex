@@ -112,6 +112,22 @@ export interface SavedItem {
   snippet?: string | null;
 }
 
+export interface UserXp {
+  xp: number;
+  helpfulCount: number;
+}
+
+export interface XpLeaderRow {
+  userId: string;
+  xp: number;
+  helpfulCount: number;
+  name: string;
+  username: string;
+  grade: string;
+  role: Role;
+  isModerator: boolean;
+}
+
 /** Live poll anchored to a community message (community_polls). */
 export interface Poll {
   id: string;

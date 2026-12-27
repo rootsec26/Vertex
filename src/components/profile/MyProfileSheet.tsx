@@ -3,7 +3,7 @@
 import { AtSign, Check, Loader2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Avatar } from "@/components/ui/Avatar";
-import { RoleBadge, StatusChip } from "@/components/ui/Badges";
+import { RoleBadge, StatusChip, XpBadge } from "@/components/ui/Badges";
 import { Sheet } from "@/components/ui/Sheet";
 import {
   AVATAR_GRADIENTS,
@@ -38,8 +38,9 @@ const USERNAME_ERRORS: Record<string, string> = {
 };
 
 export function MyProfileSheet() {
-  const { me, closeSheet, updateMyProfile, profileMissing, isUsernameAvailable, setUsername } =
+  const { me, closeSheet, updateMyProfile, profileMissing, isUsernameAvailable, setUsername, getUserXp } =
     useApp();
+  const meXp = getUserXp(me.id)?.xp ?? 0;
   const [bio, setBio] = useState(me.bio);
   const [status, setStatus] = useState<StatusKey | null>(me.status);
   const [avatar, setAvatar] = useState<AvatarPreset>(me.avatar);
@@ -145,6 +146,12 @@ export function MyProfileSheet() {
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             <span className="rounded-full border border-line px-2 py-0.5 text-[11px]">{me.grade}</span>
             <RoleBadge role={me.role} />
+            <XpBadge xp={meXp} />
+            {meXp > 0 && (
+              <span className="rounded-full border border-emerald-400/25 bg-emerald-400/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+                {meXp.toLocaleString("ar-EG")} XP
+              </span>
+            )}
           </div>
           {status && (
             <div className="mt-2">

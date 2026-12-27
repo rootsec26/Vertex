@@ -1,6 +1,6 @@
 "use client";
 
-import { Flag, HelpCircle, MessageSquare, MoreHorizontal, Settings } from "lucide-react";
+import { Flag, HelpCircle, MessageSquare, MoreHorizontal, Settings, Timer } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -43,6 +43,9 @@ export function Rail() {
         <HelpCircle size={21} />
       </Link>
       <div className="flex-1" />
+      <button title="غرفة التركيز" onClick={() => openSheet("focus")} className={itemCls(false)}>
+        <Timer size={21} />
+      </button>
       <button
         title="ملفي الشخصي"
         onClick={() => openSheet("myProfile")}

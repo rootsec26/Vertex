@@ -3,14 +3,15 @@
 import { MessageCircleMore, Pencil, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { Avatar } from "@/components/ui/Avatar";
-import { RoleBadge, StatusChip, VerifiedMark } from "@/components/ui/Badges";
+import { RoleBadge, StatusChip, VerifiedMark, XpBadge } from "@/components/ui/Badges";
 import { Sheet } from "@/components/ui/Sheet";
 import { ROLE_META } from "@/lib/constants";
 import { useApp } from "@/lib/store";
 
 export function ProfileCard() {
-  const { profileId, getUser, closeProfile, me, openSheet, channels, requestDm } = useApp();
+  const { profileId, getUser, closeProfile, me, openSheet, channels, requestDm, getUserXp } = useApp();
   const user = profileId ? getUser(profileId) : undefined;
+  const userXp = user ? (getUserXp(user.id)?.xp ?? 0) : 0;
   if (!user) return null;
 
   const isMe = user.id === me.id;
@@ -48,6 +49,12 @@ export function ProfileCard() {
             {user.grade}
           </span>
           <RoleBadge role={user.role} />
+          <XpBadge xp={userXp} />
+          {userXp > 0 && (
+            <span className="rounded-full border border-emerald-400/25 bg-emerald-400/10 px-2.5 py-1 text-xs font-semibold text-emerald-300">
+              {userXp.toLocaleString("ar-EG")} XP
+            </span>
+          )}
         </div>
 
         {user.status && (

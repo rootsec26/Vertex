@@ -76,11 +76,13 @@ import type {
   SavedItem,
   StatusKey,
   User,
+  UserXp,
+  XpLeaderRow,
 } from "./types";
 import { messageHasHashtag, normalizeHashtag } from "./hashtags";
 
 export type Theme = "dark" | "light";
-export type SheetKind = "settings" | "myProfile" | "invite" | "report" | null;
+export type SheetKind = "settings" | "myProfile" | "invite" | "report" | "focus" | null;
 export type NotifPermission = "default" | "granted" | "denied" | "unsupported";
 
 interface AppCtx {
@@ -111,6 +113,15 @@ interface AppCtx {
   canModerate: (user: User) => boolean;
   /** platform admin (admins.role = admin/super_admin) — sees every batch group */
   isAdmin: boolean;
+
+  /** XP balances keyed by user id (user_xp) for badges/leaderboard */
+  xpByUser: Record<string, UserXp>;
+  getUserXp: (id: string) => UserXp | undefined;
+  xpLeaderboard: XpLeaderRow[];
+  refreshXpLeaderboard: () => Promise<void>;
+  /** true while a study timer is running — mutes routine toasts */
+  focusDnd: boolean;
+  setFocusDnd: (v: boolean) => void;
 
   channels: Channel[];
   getChannel: (id: string) => Channel | undefined;
@@ -520,6 +531,8 @@ interface OfflineSnapshot {
   groupIdBySlug: [string, string][];
   polls?: Record<string, Poll>;
   savedItems?: Record<string, SavedItem[]>;
+  xpByUser?: Record<string, UserXp>;
+  xpLeaderboard?: XpLeaderRow[];
 }
 
 const DM_CHANNELS = CHANNELS.filter((c) => c.kind === "dm");
@@ -651,6 +664,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [threadMsgs, setThreadMsgs] = useState<Record<string, Message[]>>({});
   const [polls, setPolls] = useState<Record<string, Poll>>({});
   const [savedItems, setSavedItems] = useState<Record<string, SavedItem[]>>({});
+  const [xpByUser, setXpByUser] = useState<Record<string, UserXp>>({});
+  const [xpLeaderboard, setXpLeaderboard] = useState<XpLeaderRow[]>([]);
+  const [focusDnd, setFocusDndState] = useState(false);
   const [forumGroups, setForumGroups] = useState<
     { id: string; slug: string; name: string; description: string }[]
   >([]);
@@ -685,6 +701,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [dmConvs],
   );
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const focusDndRef = useRef(false);
 
   // Hydrate persisted preferences (client only).
   useEffect(() => {
@@ -713,9 +730,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [theme]);
 
   const notify = useCallback((msg: string) => {
+    // Focus DND: hide routine toasts, keep errors and focus/fun milestones.
+    if (
+      focusDndRef.current &&
+      !/تركيز|راحة|XP|تعذر|خطأ|فشل|مشكلة/.test(msg)
+    ) {
+      return;
+    }
     setToast(msg);
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), 2600);
+  }, []);
+
+  const setFocusDnd = useCallback((v: boolean) => {
+    focusDndRef.current = v;
+    setFocusDndState(v);
   }, []);
 
   const authUserRef = useRef<AuthUser | null>(null);
@@ -848,6 +877,61 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     [],
   );
+
+  /** Load all XP balances once per session (badges are cheap to read). */
+  const loadXp = useCallback(async () => {
+    if (isOffline()) return;
+    try {
+      const { data, error } = await getSupabase()
+        .from("user_xp")
+        .select("user_id, xp, helpful_count")
+        .limit(5000);
+      if (error) throw error;
+      const map: Record<string, UserXp> = {};
+      for (const r of (data ?? []) as { user_id: string; xp: number; helpful_count: number }[]) {
+        map[r.user_id] = { xp: r.xp ?? 0, helpfulCount: r.helpful_count ?? 0 };
+      }
+      setXpByUser(map);
+    } catch {
+      /* XP badges are best-effort offline */
+    }
+  }, []);
+
+  /** Top-10 leaderboard via RPC (profiles joined server-side). */
+  const refreshXpLeaderboard = useCallback(async () => {
+    if (isOffline()) return;
+    try {
+      const { data, error } = await getSupabase().rpc("get_xp_leaderboard", {
+        p_limit: 10,
+      });
+      if (error) throw error;
+      const rows = (Array.isArray(data) ? data : []) as {
+        user_id: string;
+        xp: number;
+        helpful_count: number;
+        display_name: string | null;
+        full_name: string | null;
+        username: string | null;
+        academic_level: string | null;
+        academic_year: string | null;
+        is_moderator: boolean | null;
+      }[];
+      setXpLeaderboard(
+        rows.map((r) => ({
+          userId: r.user_id,
+          xp: r.xp ?? 0,
+          helpfulCount: r.helpful_count ?? 0,
+          name: r.display_name || r.full_name || r.username || "عضو",
+          username: r.username || `user-${r.user_id.slice(0, 8)}`,
+          grade: [r.academic_level, r.academic_year].filter(Boolean).join(" · ") || "—",
+          role: r.is_moderator ? "moderator" : "student",
+          isModerator: !!r.is_moderator,
+        })),
+      );
+    } catch {
+      /* leaderboard unavailable — sheet shows cached/empty state */
+    }
+  }, []);
 
   /**
    * Point-read decrypted rows with one automatic retry — realtime INSERTs can
@@ -1042,6 +1126,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       }
       await refreshThreads();
+      void loadXp();
+      void refreshXpLeaderboard();
 
       const msgs: Record<string, Message[]> = {};
       const authors = new Map<string, User>();
@@ -1094,7 +1180,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       // However this ends, pending channel opens can now resolve their ids.
       setCommunityReady(true);
     }
-  }, [fetchReactions, rowToUiMessage, refreshThreads]);
+  }, [fetchReactions, loadXp, refreshThreads, refreshXpLeaderboard, rowToUiMessage]);
 
   /** Re-fetch reactions for one message and patch local state. */
   const refreshReactions = useCallback(
@@ -1886,6 +1972,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
     if (snap.polls) setPolls(snap.polls);
     if (snap.savedItems) setSavedItems(snap.savedItems);
+    if (snap.xpByUser) setXpByUser(snap.xpByUser);
+    if (snap.xpLeaderboard) setXpLeaderboard(snap.xpLeaderboard);
   }, []);
 
   /**
@@ -2137,6 +2225,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         groupIdBySlug: [...groupIdBySlugRef.current.entries()],
         polls,
         savedItems,
+        xpByUser,
+        xpLeaderboard,
       };
       void offlineSet("snapshot", snap);
     }, 1000);
@@ -2153,6 +2243,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     dmConvs,
     polls,
     savedItems,
+    xpByUser,
+    xpLeaderboard,
   ]);
 
   // Realtime: live community_messages for every group.
@@ -2229,6 +2321,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (slug) void loadSavedItems(slug);
         },
       )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "user_xp" },
+        () => void loadXp(),
+      )
       .subscribe();
 
     // DM realtime: new private messages + conversation status changes.
@@ -2273,7 +2370,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       void sb.removeChannel(channel);
       void sb.removeChannel(dmChannel);
     };
-  }, [sessionUserId, handleCommunityChange, refreshReactions, refreshThreads, loadDm, fetchPollsForGroup, loadSavedItems]);
+  }, [sessionUserId, handleCommunityChange, refreshReactions, refreshThreads, loadDm, fetchPollsForGroup, loadSavedItems, loadXp]);
 
   const me = useMemo(
     () => users.find((u) => u.id === meId) ?? users.find((u) => u.id === ME_ID)!,
@@ -2390,6 +2487,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     canModerate: (user) => MODERATION_ROLES.includes(user.role),
     isAdmin,
+
+    xpByUser,
+    getUserXp: (id) => xpByUser[id],
+    xpLeaderboard,
+    refreshXpLeaderboard,
+    focusDnd,
+    setFocusDnd,
 
     channels,
     getChannel: (id) => channels.find((c) => c.id === id),
@@ -2745,6 +2849,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             void refreshReactions(messageId);
             return;
           }
+          if (Number(data.xp_amount ?? 0) > 0) void loadXp();
           const map: Record<string, string[]> = {};
           for (const r of (data.reactions ?? []) as {
             emoji: string;

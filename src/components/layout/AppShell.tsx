@@ -2,6 +2,7 @@
 
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
+import { FocusSheet } from "@/components/focus/FocusSheet";
 import { InboxPanel } from "@/components/inbox/InboxPanel";
 import { InviteSheet } from "@/components/inbox/InviteSheet";
 import { MyProfileSheet } from "@/components/profile/MyProfileSheet";
@@ -19,7 +20,7 @@ import { Toast } from "./Toast";
 import { TopBar } from "./TopBar";
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { ready, authed, sheet, profileId } = useApp();
+  const { ready, authed, sheet, profileId, closeSheet } = useApp();
   const pathname = usePathname();
   const router = useRouter();
 
@@ -72,6 +73,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       {sheet === "myProfile" && <MyProfileSheet />}
       {sheet === "invite" && <InviteSheet />}
       {sheet === "report" && <ReportSheet />}
+      {sheet === "focus" && <FocusSheet onClose={closeSheet} />}
       {profileId && <ProfileCard />}
       <Toast />
     </div>

@@ -10,6 +10,7 @@ import {
   Moon,
   Palette,
   Sun,
+  Timer,
   Volume2,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -90,6 +91,19 @@ export function SettingsSheet() {
           <div className="min-w-0 flex-1">
             <div className="text-sm font-semibold">تحميل تطبيق Vertex</div>
             <div className="text-xs text-muted">ثبّته على Android و iPhone والكمبيوتر</div>
+          </div>
+          <ChevronLeft size={18} className="text-muted" />
+        </button>
+        <button
+          onClick={() => openSheet("focus")}
+          className="flex w-full items-center gap-3 p-3.5 text-start transition hover:bg-elev/60"
+        >
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-300">
+            <Timer size={18} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-semibold">غرفة التركيز</div>
+            <div className="text-xs text-muted">Pomodoro مع كتم الإشعارات أثناء المذاكرة</div>
           </div>
           <ChevronLeft size={18} className="text-muted" />
         </button>
