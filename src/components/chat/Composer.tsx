@@ -35,6 +35,7 @@ export function Composer({
   onSend,
   placeholder,
   allowPoll = false,
+  onTyping,
 }: {
   channelId: string;
   replyTo: Message | null;
@@ -43,6 +44,8 @@ export function Composer({
   placeholder: string;
   /** show the "+" menu with poll creation (community channels only) */
   allowPoll?: boolean;
+  /** ephemeral typing broadcast (never persisted) */
+  onTyping?: (active: boolean) => void;
 }) {
   const { getUser, sendVoiceNote, notify } = useApp();
   const [text, setText] = useState("");
@@ -58,6 +61,8 @@ export function Composer({
   useEffect(() => {
     if (replyTo) ref.current?.focus();
   }, [replyTo]);
+
+  useEffect(() => () => onTyping?.(false), [onTyping]);
 
   useEffect(() => {
     const el = ref.current;
@@ -87,6 +92,7 @@ export function Composer({
   const send = () => {
     const t = text.trim();
     if (!t) return;
+    onTyping?.(false);
     onSend(t);
     setText("");
     setEmojiOpen(false);
@@ -274,7 +280,10 @@ export function Composer({
           ref={ref}
           value={text}
           rows={1}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setText(e.target.value);
+            onTyping?.(e.target.value.trim().length > 0);
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();

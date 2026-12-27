@@ -128,7 +128,7 @@ interface AppCtx {
   toggleMute: (id: string) => void;
   markRead: (id: string) => void;
   messages: Record<string, Message[]>;
-  sendMessage: (channelId: string, text: string, replyTo?: string) => void;
+  sendMessage: (channelId: string, text: string, replyTo?: string, threadRootId?: string) => void;
   /** upload + send a recorded voice note (community groups & DMs) */
   sendVoiceNote: (
     channelId: string,
@@ -146,6 +146,14 @@ interface AppCtx {
   muteMember: (channelId: string, userId: string) => void;
   /** any member: report a message to the admins */
   reportMessage: (messageId: string) => void;
+  /** community message-thread (Slack-style) replies keyed by root message id */
+  messageThreads: Record<string, Message[]>;
+  /** reply counts keyed by root message id */
+  threadCounts: Record<string, number>;
+  openMessageThread: (rootId: string) => Promise<void>;
+  /** DM: mark conversation read (updates partner read receipts) */
+  markDmRead: (convId: string) => void;
+
   /** Smart Vault rows keyed by channel slug (community_saved_items) */
   savedItems: Record<string, SavedItem[]>;
   /** load (or refresh) a channel's vault; includeSnippets decrypts previews */
@@ -251,6 +259,7 @@ interface ProfileRow {
   academic_year: string | null;
   is_moderator?: boolean | null;
   last_username_changed_at?: string | null;
+  username_changes_count?: number | null;
 }
 
 const UUID_RE =
@@ -574,9 +583,15 @@ function dmRowToUiMessage(m: {
   id: string;
   sender_id: string;
   content: string | null;
+  is_read?: boolean | null;
+  read_at?: string | null;
   created_at: string;
 }): Message {
   const marker = parseVoiceMarker(m.content ?? "");
+  const base = {
+    isRead: m.is_read ?? undefined,
+    readAt: m.read_at ?? null,
+  };
   if (marker) {
     return {
       id: m.id,
@@ -585,6 +600,7 @@ function dmRowToUiMessage(m: {
       time: messageTime(m.created_at),
       voice: marker.url ? { url: marker.url, duration: marker.duration } : undefined,
       createdAt: m.created_at,
+      ...base,
     };
   }
   return {
@@ -593,6 +609,7 @@ function dmRowToUiMessage(m: {
     text: m.content ?? "",
     time: messageTime(m.created_at),
     createdAt: m.created_at,
+    ...base,
   };
 }
 
@@ -635,6 +652,7 @@ function userFromProfile(
     username:
       row.username || authUser.email?.split("@")[0] || `user-${row.id.slice(0, 8)}`,
     usernameChangedAt: row.last_username_changed_at ?? null,
+    usernameChangesCount: row.username_changes_count ?? 0,
     grade: parts.join(" · ") || "—",
     // admins.role wins; otherwise profiles.is_moderator (student supervisor).
     role: adminRole
@@ -664,6 +682,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [threadMsgs, setThreadMsgs] = useState<Record<string, Message[]>>({});
   const [polls, setPolls] = useState<Record<string, Poll>>({});
   const [savedItems, setSavedItems] = useState<Record<string, SavedItem[]>>({});
+  const [messageThreads, setMessageThreads] = useState<Record<string, Message[]>>({});
+  const [threadCounts, setThreadCounts] = useState<Record<string, number>>({});
   const [xpByUser, setXpByUser] = useState<Record<string, UserXp>>({});
   const [xpLeaderboard, setXpLeaderboard] = useState<XpLeaderRow[]>([]);
   const [focusDnd, setFocusDndState] = useState(false);
@@ -770,7 +790,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const { data: row, error } = await sb
           .from("profiles")
           .select(
-            "id, username, full_name, display_name, level, academic_level, academic_year, is_moderator, last_username_changed_at",
+            "id, username, full_name, display_name, level, academic_level, academic_year, is_moderator, last_username_changed_at, username_changes_count",
           )
           .eq("id", authUser.id)
           .maybeSingle();
@@ -850,6 +870,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         edited: !!r.is_edited,
         voice,
         createdAt: r.created_at,
+        threadRootId: r.thread_root_id ?? undefined,
       };
     },
     [],
@@ -878,7 +899,75 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  /** Load all XP balances once per session (badges are cheap to read). */
+  /** Load reply counts + open a message thread for the drawer. */
+  const loadThreadCounts = useCallback(async (groupId: string) => {
+    if (isOffline()) return;
+    try {
+      const { data, error } = await getSupabase().rpc("community_thread_counts", {
+        p_group_id: groupId,
+      });
+      if (error) return;
+      const map = (data ?? {}) as Record<string, number>;
+      setThreadCounts((prev) => ({ ...prev, ...map }));
+    } catch {
+      /* counts are best-effort */
+    }
+  }, []);
+
+  /** Load a message thread (root + replies) for the drawer. */
+  const openMessageThread = useCallback(
+    async (rootId: string) => {
+      if (isOffline()) return;
+      try {
+        const sb = getSupabase();
+        const { data: ids, error } = await sb.rpc("community_message_thread_ids", {
+          p_root_id: rootId,
+        });
+        if (error || !Array.isArray(ids) || !ids.length) return;
+        const rows = await communityGetMessagesByIds(ids as string[]);
+        const reactions = await fetchReactions(rows.map((r) => r.id));
+        const mapped = rows
+          .map((r) => rowToUiMessage(r, reactions[r.id]))
+          .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
+        setMessageThreads((prev) => ({ ...prev, [rootId]: mapped }));
+        const root = rows.find((r) => r.id === rootId);
+        if (root) {
+          setUsers((prev) =>
+            prev.some((u) => u.id === root.sender_id)
+              ? prev
+              : [...prev, userFromMessageRow(root)],
+          );
+          knownUserIds.current.add(root.sender_id);
+        }
+      } catch {
+        /* thread load failed — drawer shows cached/empty */
+      }
+    },
+    [fetchReactions, rowToUiMessage],
+  );
+
+  /** DM: mark incoming messages read so the partner sees ✓✓ emerald. */
+  const markDmRead = useCallback(
+    (convId: string) => {
+      if (isOffline()) return;
+      void getSupabase()
+        .rpc("dm_mark_read", { p_conversation_id: convId })
+        .then(({ data }) => {
+          if (data?.success !== false) {
+            setMessages((prev) => ({
+              ...prev,
+              [convId]: (prev[convId] ?? []).map((m) =>
+                m.authorId === meId
+                  ? m
+                  : { ...m, isRead: true, readAt: new Date().toISOString() },
+              ),
+            }));
+          }
+        });
+    },
+    [meId],
+  );
+
   const loadXp = useCallback(async () => {
     if (isOffline()) return;
     try {
@@ -1149,6 +1238,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           }
           msgs[ch.id] = mapped;
           loadedGroupsRef.current.add(ch.id);
+          void loadThreadCounts(e.group.id);
         } catch (err) {
           // One unreachable group must not starve the rest — flag it so the
           // chat view can show a retry state instead of an endless skeleton.
@@ -1246,6 +1336,62 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [fetchReactions, getCommunityRows, refreshThreads, rowToUiMessage],
   );
 
+  /** Apply a realtime payload for a Slack-style message thread reply. */
+  const handleMessageThread = useCallback(
+    (row: CommunityMessageRow, event: "INSERT" | "UPDATE") => {
+      const rootId = row.thread_root_id;
+      if (!rootId) return;
+      void (async () => {
+        const rows = await getCommunityRows([row.id]);
+        const fresh = rows[0];
+        setThreadCounts((prev) => ({
+          ...prev,
+          [rootId]: Math.max(0, (prev[rootId] ?? 0) + (event === "INSERT" ? 1 : 0)),
+        }));
+        if (!fresh) {
+          if (event === "UPDATE") {
+            setMessageThreads((prev) => ({
+              ...prev,
+              [rootId]: (prev[rootId] ?? []).map((m) =>
+                m.id === row.id ? { ...m, deleted: true, text: "" } : m,
+              ),
+            }));
+          }
+          return;
+        }
+        const msg = rowToUiMessage(fresh, (await fetchReactions([fresh.id]))[fresh.id]);
+        setUsers((prev) =>
+          prev.some((u) => u.id === msg.authorId)
+            ? prev
+            : [...prev, userFromMessageRow(fresh)],
+        );
+        knownUserIds.current.add(fresh.sender_id);
+        setMessageThreads((prev) => {
+          const arr = prev[rootId] ?? [];
+          if (arr.some((m) => m.id === fresh.id)) {
+            return {
+              ...prev,
+              [rootId]: arr.map((m) => (m.id === fresh.id ? msg : m)),
+            };
+          }
+          return { ...prev, [rootId]: [...arr, msg] };
+        });
+        // Thread replies never belong in the main feed.
+        setMessages((prev) => {
+          let changed = false;
+          const next: Record<string, Message[]> = {};
+          for (const [k, list] of Object.entries(prev)) {
+            const filtered = list.filter((m) => m.id !== fresh.id);
+            if (filtered.length !== list.length) changed = true;
+            next[k] = filtered;
+          }
+          return changed ? next : prev;
+        });
+      })();
+    },
+    [fetchReactions, getCommunityRows, rowToUiMessage],
+  );
+
   /** Apply a realtime community_messages payload to local state. */
   const handleCommunityChange = useCallback(
     (row: CommunityMessageRow, event: "INSERT" | "UPDATE") => {
@@ -1258,6 +1404,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (forumGroupsRef.current.some((g) => g.id === row.group_id)) return;
       const slug = slugByGroupIdRef.current.get(row.group_id);
       if (!slug) return;
+      // Slack-style message threads: replies live outside the main feed.
+      if (row.thread_root_id) {
+        handleMessageThread(row, event);
+        return;
+      }
       if (event === "INSERT") {
         void (async () => {
           // Realtime payload carries no plaintext — fetch the decrypted row.
@@ -1310,7 +1461,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         })();
       }
     },
-    [fetchReactions, getCommunityRows, handleThreadMessage, rowToUiMessage],
+    [fetchReactions, getCommunityRows, handleMessageThread, handleThreadMessage, rowToUiMessage],
   );
 
   const setMessageError = useCallback((channelId: string, code?: string) => {
@@ -2034,6 +2185,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
               content: item.text,
               replyToId: item.replyTo && UUID_RE.test(item.replyTo) ? item.replyTo : null,
             });
+            if (item.threadRootId) {
+              await getSupabase().rpc("community_set_message_thread", {
+                p_message_id: row.id,
+                p_thread_root_id: item.threadRootId,
+              });
+              row.thread_root_id = item.threadRootId;
+            }
             const slug = slugByGroupIdRef.current.get(row.group_id) ?? item.channelId;
             const msg = rowToUiMessage(row, (await fetchReactions([row.id]))[row.id]);
             setUsers((prev) =>
@@ -2042,15 +2200,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 : [...prev, userFromMessageRow(row)],
             );
             knownUserIds.current.add(row.sender_id);
-            setMessages((prev) => {
-              const next: Record<string, Message[]> = { ...prev };
-              next[item.channelId] = (next[item.channelId] ?? []).filter(
-                (m) => m.id !== pendingId,
-              );
-              const target = slug === item.channelId ? next[item.channelId] : (next[slug] ?? []);
-              next[slug] = target.some((m) => m.id === msg.id) ? target : [...target, msg];
-              return next;
-            });
+            const tid = item.threadRootId;
+            if (tid) {
+              setMessageThreads((prev) => ({
+                ...prev,
+                [tid]: [
+                  ...(prev[tid] ?? []).filter((m) => m.id !== pendingId),
+                  msg,
+                ],
+              }));
+              setThreadCounts((prev) => ({
+                ...prev,
+                [tid]: (prev[tid] ?? 0) + 1,
+              }));
+            } else {
+              setMessages((prev) => {
+                const next: Record<string, Message[]> = { ...prev };
+                next[item.channelId] = (next[item.channelId] ?? []).filter(
+                  (m) => m.id !== pendingId,
+                );
+                const target = slug === item.channelId ? next[item.channelId] : (next[slug] ?? []);
+                next[slug] = target.some((m) => m.id === msg.id) ? target : [...target, msg];
+                return next;
+              });
+            }
           } else {
             // No way to resolve the destination — drop rather than loop forever.
             await outboxRemove(item.id);
@@ -2340,6 +2513,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
             conversation_id?: string;
             sender_id?: string;
             content?: string | null;
+            is_read?: boolean | null;
+            read_at?: string | null;
             created_at?: string;
           } | null;
           const convId = row?.conversation_id;
@@ -2348,6 +2523,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
             id: row.id,
             sender_id: row.sender_id ?? "",
             content: row.content ?? null,
+            is_read: row.is_read ?? null,
+            read_at: row.read_at ?? null,
             created_at: row.created_at ?? new Date().toISOString(),
           });
           setMessages((prev) => {
@@ -2357,6 +2534,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
           });
           // Refresh conversation list for unread/last-message updates.
           void loadDm();
+        },
+      )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "private_messages" },
+        (p) => {
+          const row = p.new as {
+            id?: string;
+            conversation_id?: string;
+            is_read?: boolean | null;
+            read_at?: string | null;
+          } | null;
+          const convId = row?.conversation_id;
+          if (!row?.id || !convId) return;
+          setMessages((prev) => {
+            const arr = prev[convId];
+            if (!arr?.some((m) => m.id === row.id)) return prev;
+            return {
+              ...prev,
+              [convId]: arr.map((m) =>
+                m.id === row.id
+                  ? { ...m, isRead: row.is_read ?? m.isRead, readAt: row.read_at ?? m.readAt }
+                  : m,
+              ),
+            };
+          });
         },
       )
       .on(
@@ -2460,7 +2663,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const { data, error } = await getSupabase().rpc("set_my_username", {
           p_username: name,
         });
-        if (error) return { ok: false, error: "unknown" };
+        if (error) {
+          const msg = `${error.message ?? ""} ${error.details ?? ""} ${error.hint ?? ""}`;
+          return {
+            ok: false,
+            error: msg.includes("username_change_limit_reached")
+              ? "username_change_limit_reached"
+              : "unknown",
+          };
+        }
         const d = data as {
           success?: boolean;
           username?: string;
@@ -2506,7 +2717,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           : prev,
       ),
     messages,
-    sendMessage: (channelId, text, replyTo) => {
+    sendMessage: (channelId, text, replyTo, threadRootId) => {
       const groupId = groupIdBySlugRef.current.get(channelId);
       let dmConv: { status: string } | undefined = dmConvRef.current.get(channelId);
       if (!groupId && !dmConv) {
@@ -2573,11 +2784,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
           replyTo,
           pending: true,
           createdAt: new Date().toISOString(),
+          threadRootId,
         };
-        setMessages((prev) => ({
-          ...prev,
-          [channelId]: [...(prev[channelId] ?? []), pendingMsg],
-        }));
+        if (threadRootId) {
+          setMessageThreads((prev) => ({
+            ...prev,
+            [threadRootId]: [...(prev[threadRootId] ?? []), pendingMsg],
+          }));
+          setThreadCounts((prev) => ({ ...prev, [threadRootId]: (prev[threadRootId] ?? 0) + 1 }));
+        } else {
+          setMessages((prev) => ({
+            ...prev,
+            [channelId]: [...(prev[channelId] ?? []), pendingMsg],
+          }));
+        }
         void outboxAdd({
           id: clientId,
           channelId,
@@ -2585,6 +2805,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           isDm: !!dmConv,
           text,
           replyTo,
+          threadRootId,
           createdAt: new Date().toISOString(),
           push,
         });
@@ -2617,6 +2838,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
               id: string;
               sender_id: string;
               content: string | null;
+              is_read?: boolean | null;
+              read_at?: string | null;
               created_at: string;
             };
             const msg: Message = {
@@ -2624,6 +2847,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
               authorId: row.sender_id,
               text: row.content ?? "",
               time: messageTime(row.created_at),
+              isRead: row.is_read ?? false,
+              readAt: row.read_at ?? null,
             };
             setMessages((prev) => {
               const arr = prev[channelId] ?? [];
@@ -2657,6 +2882,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
             content: text,
             replyToId: replyTo && UUID_RE.test(replyTo) ? replyTo : null,
           });
+          if (threadRootId) {
+            // Link into the Slack-style thread (set-after-send keeps the
+            // encrypted gateway untouched; realtime UPDATE moves it out of
+            // the main feed for everyone else).
+            await getSupabase().rpc("community_set_message_thread", {
+              p_message_id: row.id,
+              p_thread_root_id: threadRootId,
+            });
+            row.thread_root_id = threadRootId;
+          }
           const slug = slugByGroupIdRef.current.get(row.group_id) ?? channelId;
           const msg = rowToUiMessage(row, (await fetchReactions([row.id]))[row.id]);
           setUsers((prev) =>
@@ -2665,6 +2900,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
               : [...prev, userFromMessageRow(row)],
           );
           knownUserIds.current.add(row.sender_id);
+          if (threadRootId) {
+            setMessageThreads((prev) => {
+              const arr = (prev[threadRootId] ?? []).filter((m) => !m.pending);
+              return { ...prev, [threadRootId]: [...arr, msg] };
+            });
+            setThreadCounts((prev) => ({ ...prev, [threadRootId]: (prev[threadRootId] ?? 0) + 1 }));
+            return;
+          }
           setMessages((prev) => {
             const arr = prev[slug] ?? [];
             if (arr.some((m) => m.id === msg.id)) return prev;
@@ -3090,6 +3333,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
     },
     savedItems,
+    messageThreads,
+    threadCounts,
+    openMessageThread,
+    markDmRead,
     loadSavedItems,
     saveMessageToVault,
     unsaveMessage,

@@ -11,6 +11,7 @@ import {
   Flag,
   MoreHorizontal,
   Pencil,
+  MessageSquareText,
   Pin,
   Reply,
   Star,
@@ -45,6 +46,8 @@ export function MessageBubble({
   animateIn,
   saved = false,
   onHashtag,
+  threadCount = 0,
+  onOpenThread,
 }: {
   message: Message;
   replyTarget?: Message;
@@ -58,6 +61,8 @@ export function MessageBubble({
   animateIn?: boolean;
   saved?: boolean;
   onHashtag?: (tag: string) => void;
+  threadCount?: number;
+  onOpenThread?: (m: Message) => void;
 }) {
   const {
     me,
@@ -306,7 +311,12 @@ export function MessageBubble({
                 </span>
               )}
               {message.time}
-              {own && !message.pending && <CheckCheck size={13} />}
+              {own && !message.pending && (
+                <CheckCheck
+                  size={13}
+                  className={isDm && message.isRead ? "text-emerald-400" : undefined}
+                />
+              )}
             </div>
           </div>
 
@@ -344,6 +354,13 @@ export function MessageBubble({
                     icon={<CornerUpLeft size={15} />}
                     label="رد على الرسالة"
                     onClick={act(() => onReply(message))}
+                  />
+                )}
+                {!isDm && onOpenThread && (
+                  <MenuItem
+                    icon={<MessageSquareText size={15} />}
+                    label="مناقشة في Thread"
+                    onClick={act(() => onOpenThread(message))}
                   />
                 )}
                 <MenuItem
@@ -448,6 +465,18 @@ export function MessageBubble({
           </div>
         </div>
 
+        {threadCount > 0 && onOpenThread && (
+          <button
+            type="button"
+            onClick={() => onOpenThread(message)}
+            className={`mt-1 flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-400/10 px-2.5 py-1 text-[11.5px] font-semibold text-emerald-300 transition hover:bg-emerald-400/20 ${
+              own ? "mr-1" : "ml-1"
+            }`}
+          >
+            <MessageSquareText size={12} />
+            {threadCount} {threadCount === 1 ? "رد" : "ردود"} • عرض المحادثة
+          </button>
+        )}
         {reactions.length > 0 && (
           <div className={`mt-1 flex flex-wrap gap-1 ${own ? "justify-end" : "justify-start"}`}>
             {reactions.map(([emoji, ids]) => {

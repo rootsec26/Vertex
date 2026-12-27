@@ -100,6 +100,8 @@ export interface OutboxItem {
   isDm: boolean;
   text: string;
   replyTo?: string;
+  /** Slack-style thread root for community replies */
+  threadRootId?: string;
   createdAt: string;
   /** push notification to dispatch for recipients once the send succeeds */
   push?: OutboxPush;

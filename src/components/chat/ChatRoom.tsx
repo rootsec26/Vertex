@@ -3,9 +3,11 @@
 import { ArrowRight, Ban, Bell, BellOff, Info, Lock, MoreHorizontal, RefreshCw, Search, Star, TriangleAlert, Trophy, UserPlus, X } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
+import type { RealtimeChannel } from "@supabase/supabase-js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChannelIcon } from "@/components/inbox/ChannelIcon";
 import { StatusChip } from "@/components/ui/Badges";
+import { getSupabase } from "@/lib/supabase";
 import { useApp } from "@/lib/store";
 import type { Message } from "@/lib/types";
 import { formatCount } from "@/lib/utils";
@@ -15,14 +17,15 @@ import { HashtagResultsSheet } from "./HashtagResultsSheet";
 import { LeaderboardSheet } from "./LeaderboardSheet";
 import { MessageBubble } from "./MessageBubble";
 import { SavedVaultSheet } from "./SavedVaultSheet";
+import { ThreadDrawer } from "./ThreadDrawer";
 import { normalizeHashtag } from "@/lib/hashtags";
 
 export function ChatRoom() {
   const { id } = useParams<{ id: string }>();
-  const { getChannel, messages, toggleMute, markRead, sendMessage, getUser, openProfile, notify, me, canModerate, openCommunityChannel, openDmChannel, requestJoin, dmConversations, acceptRequest, declineRequest, blockDm, messageErrors, retryChannelMessages, savedItems, loadSavedItems, ensureChannelMessage, searchChannelHashtag } =
+  const { getChannel, messages, toggleMute, markRead, sendMessage, getUser, openProfile, notify, me, canModerate, openCommunityChannel, openDmChannel, requestJoin, dmConversations, acceptRequest, declineRequest, blockDm, messageErrors, retryChannelMessages, savedItems, loadSavedItems, ensureChannelMessage, searchChannelHashtag, threadCounts, openMessageThread, markDmRead } =
     useApp();
   const channel = getChannel(id);
-  const list = channel ? (messages[channel.id] ?? []) : [];
+  const list = channel ? (messages?.[channel.id] ?? []) : [];
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [infoOpen, setInfoOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -35,12 +38,85 @@ export function ChatRoom() {
     results: Message[];
     loading: boolean;
   } | null>(null);
+  const [threadRoot, setThreadRoot] = useState<Message | null>(null);
+  const [typingUsers, setTypingUsers] = useState<Record<string, string>>({});
+  const typingChannelRef = useRef<RealtimeChannel | null>(null);
+  const typingTimers = useRef<Record<string, number>>({});
+  const lastTypingSent = useRef(0);
   const scroller = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (!channel) return;
+    const sb = getSupabase();
+    const ch = sb.channel(`typing:${channel.id}`);
+    typingChannelRef.current = ch;
+    ch.on("broadcast", { event: "typing" }, ({ payload }) => {
+      const p = payload as { userId?: string; name?: string; active?: boolean } | null;
+      if (!p?.userId || p.userId === me.id) return;
+      if (p.active && p.name) {
+        setTypingUsers((prev) => ({ ...prev, [p.userId!]: p.name! }));
+        window.clearTimeout(typingTimers.current[p.userId!]);
+        typingTimers.current[p.userId!] = window.setTimeout(() => {
+          setTypingUsers((prev) => {
+            const next = { ...prev };
+            delete next[p.userId!];
+            return next;
+          });
+        }, 4000);
+      } else {
+        setTypingUsers((prev) => {
+          const next = { ...prev };
+          delete next[p.userId!];
+          return next;
+        });
+      }
+    }).subscribe();
+    return () => {
+      typingChannelRef.current = null;
+      for (const t of Object.values(typingTimers.current)) window.clearTimeout(t);
+      typingTimers.current = {};
+      setTypingUsers({});
+      void sb.removeChannel(ch);
+    };
+  }, [channel?.id, me.id]);
+
+  const notifyTyping = useCallback(
+    (active: boolean) => {
+      const ch = typingChannelRef.current;
+      if (!ch) return;
+      const now = Date.now();
+      if (active) {
+        if (now - lastTypingSent.current < 2500) return;
+        lastTypingSent.current = now;
+      } else if (lastTypingSent.current === 0) {
+        return;
+      } else {
+        lastTypingSent.current = 0;
+      }
+      void ch.send({
+        type: "broadcast",
+        event: "typing",
+        payload: { userId: me.id, name: me.name, active },
+      });
+    },
+    [me.id, me.name],
+  );
+
+  const typingNames = Object.values(typingUsers);
+  const typingText =
+    typingNames.length === 1
+      ? `${typingNames[0]} يكتب الآن…`
+      : typingNames.length === 2
+        ? `${typingNames[0]} و${typingNames[1]} يكتبان الآن…`
+        : typingNames.length > 2
+          ? `${typingNames[0]} و${typingNames[1]} و${typingNames.length - 2} آخرون يكتبون الآن…`
+          : "";
+
+  useEffect(() => {
     if (channel) markRead(channel.id);
-  }, [channel, markRead]);
+    if (channel?.kind === "dm") markDmRead(channel.id);
+  }, [channel, markRead, markDmRead]);
 
   // Community channels: ensure membership + refresh permissions on open.
   // DM ids aren't in the group map, so this no-ops for them.
@@ -128,7 +204,7 @@ export function ChatRoom() {
   const visibleList = cq
     ? list.filter((m) => !m.deleted && m.text.toLowerCase().includes(cq.toLowerCase()))
     : list;
-  const messagesLoaded = messages[channel.id] !== undefined;
+  const messagesLoaded = messages?.[channel.id] !== undefined;
   const loadError = messageErrors?.[channel.id];
   const needsJoin =
     !peer &&
@@ -145,7 +221,7 @@ export function ChatRoom() {
     channel.kind === "dm" && dmConv !== undefined && dmConv.status !== "active";
   const dmAwaitingMyAccept = dmConv?.status === "pending" && !dmConv.i_am_requester;
   const savedIds = new Set(
-    (savedItems[channel.id] ?? []).map((item) => item.messageId),
+    ((channel && savedItems?.[channel.id]) ?? []).map((item) => item.messageId),
   );
 
   return (
@@ -357,6 +433,11 @@ export function ChatRoom() {
                 animateIn={i === visibleList.length - 1 && messagesLoaded}
                 saved={savedIds.has(m.id)}
                 onHashtag={channel.kind === "dm" ? undefined : openHashtag}
+                threadCount={channel.kind === "dm" ? 0 : (threadCounts[m.id] ?? 0)}
+                onOpenThread={channel.kind === "dm" ? undefined : (msg) => {
+                  setThreadRoot(msg);
+                  void openMessageThread(msg.id);
+                }}
               />
             );
           })}
@@ -426,12 +507,24 @@ export function ChatRoom() {
           هذه القناة للإعلانات الرسمية فقط
         </div>
       ) : (
-        <Composer
+        <>
+          {typingText && (
+            <div className="glass flex shrink-0 items-center gap-2 border-t border-line px-4 py-1.5 text-[11.5px] font-medium text-emerald-300">
+              <span className="flex items-end gap-0.5">
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-400" />
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-400 [animation-delay:120ms]" />
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-400 [animation-delay:240ms]" />
+              </span>
+              <span className="truncate">{typingText}</span>
+            </div>
+          )}
+          <Composer
           key={channel.id}
           channelId={channel.id}
           allowPoll={channel.kind !== "dm"}
           replyTo={replyTo}
           onCancelReply={() => setReplyTo(null)}
+          onTyping={notifyTyping}
           onSend={(text) => {
             sendMessage(channel.id, text, replyTo?.id);
             setReplyTo(null);
@@ -444,6 +537,7 @@ export function ChatRoom() {
                 : "اكتب رسالة…"
           }
         />
+        </>
       )}
 
       {leaderboardOpen && channel.kind !== "dm" && (
@@ -467,6 +561,13 @@ export function ChatRoom() {
         />
       )}
       {infoOpen && <ChannelInfoSheet channel={channel} onClose={() => setInfoOpen(false)} />}
+      {threadRoot && (
+        <ThreadDrawer
+          channelId={channel.id}
+          rootId={threadRoot.id}
+          onClose={() => setThreadRoot(null)}
+        />
+      )}
     </div>
   );
 }

@@ -33,6 +33,7 @@ const USERNAME_ERRORS: Record<string, string> = {
   reserved_username: "الاسم ده محجوز — اختار اسم تاني",
   username_taken: "اسم المستخدم ده مأخوذ بالفعل",
   username_too_different: "الاسم الجديد مختلف أوي عن اسمك الحالي",
+  username_change_limit_reached: "لقد استنفدت الحد الأقصى لتغيير اسم المستخدم (5 مرات)",
   unauthorized: "انتهت الجلسة — سجّل دخولك تاني",
   unknown: "تعذر حفظ اسم المستخدم، حاول مرة أخرى",
 };
@@ -198,7 +199,7 @@ export function MyProfileSheet() {
               autoCorrect="off"
               spellCheck={false}
               maxLength={31}
-              disabled={cooldownDays > 0}
+              disabled={cooldownDays > 0 || (me.usernameChangesCount ?? 0) >= 5}
               className="w-full rounded-xl border border-line bg-elev/60 py-3 pl-8 pr-3.5 text-start font-mono text-sm outline-none placeholder:text-muted focus:border-accent/60 disabled:opacity-50"
             />
           </div>
@@ -209,6 +210,7 @@ export function MyProfileSheet() {
               unameUnchanged ||
               unameSaving ||
               cooldownDays > 0 ||
+              (me.usernameChangesCount ?? 0) >= 5 ||
               avail === "no"
             }
             className="flex shrink-0 items-center gap-1.5 rounded-xl bg-accent px-4 py-3 text-xs font-bold text-on-accent transition hover:bg-accent-strong disabled:opacity-40"
@@ -218,6 +220,14 @@ export function MyProfileSheet() {
           </button>
         </div>
         <div className="mt-1.5 flex min-h-4 items-center gap-1.5 text-[11px]">
+          <span className="font-semibold text-emerald-300">
+            المتبقي لك: {Math.max(0, 5 - (me.usernameChangesCount ?? 0))} من 5 تغييرات
+          </span>
+          {(me.usernameChangesCount ?? 0) >= 5 && (
+            <span className="font-semibold text-rose-400">
+              لقد استخدمت جميع محاولات تغيير اسم المستخدم (5/5) — لا يمكن تغييره مجدداً.
+            </span>
+          )}
           {avail === "checking" && <span className="text-muted">جاري التحقق…</span>}
           {avail === "yes" && (
             <span className="font-semibold text-ok">الاسم متاح ✅</span>

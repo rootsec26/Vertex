@@ -36,6 +36,7 @@ export interface User {
   username: string;
   /** profiles.last_username_changed_at — drives the 7-day cooldown hint */
   usernameChangedAt?: string | null;
+  usernameChangesCount?: number;
   grade: string;
   role: Role;
   status: StatusKey | null;
@@ -97,6 +98,11 @@ export interface Message {
   voice?: { url: string; duration: number };
   /** source row timestamp when known — used for stable newest-first ordering */
   createdAt?: string;
+  /** community message-thread root (Slack-style thread) */
+  threadRootId?: string;
+  /** DM read receipt: true once the other participant opened the chat */
+  isRead?: boolean;
+  readAt?: string | null;
 }
 
 /** A message pinned into a community group's Smart Vault (community_saved_items). */

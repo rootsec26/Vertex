@@ -21,6 +21,7 @@ export interface CommunityGatewayMessage {
   reply_to_content: string | null;
   reply_to_sender_username: string | null;
   thread_id?: string | null;
+  thread_root_id?: string | null;
   is_pinned: boolean | null;
   is_deleted: boolean | null;
   is_edited?: boolean | null;
