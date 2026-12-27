@@ -5,6 +5,7 @@ import {
   BellRing,
   ChevronLeft,
   Download,
+  Flag,
   LogOut,
   Moon,
   Palette,
@@ -89,6 +90,19 @@ export function SettingsSheet() {
           <div className="min-w-0 flex-1">
             <div className="text-sm font-semibold">تحميل تطبيق Vertex</div>
             <div className="text-xs text-muted">ثبّته على Android و iPhone والكمبيوتر</div>
+          </div>
+          <ChevronLeft size={18} className="text-muted" />
+        </button>
+        <button
+          onClick={() => openSheet("report")}
+          className="flex w-full items-center gap-3 p-3.5 text-start transition hover:bg-elev/60"
+        >
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
+            <Flag size={18} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-semibold">إبلاغ عن مشكلة</div>
+            <div className="text-xs text-muted">بلّغ عن خطأ أو اقترح تحسين — فريق الدعم هيطّلع</div>
           </div>
           <ChevronLeft size={18} className="text-muted" />
         </button>

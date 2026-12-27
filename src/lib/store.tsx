@@ -78,7 +78,7 @@ import type {
 } from "./types";
 
 export type Theme = "dark" | "light";
-export type SheetKind = "settings" | "myProfile" | "invite" | null;
+export type SheetKind = "settings" | "myProfile" | "invite" | "report" | null;
 export type NotifPermission = "default" | "granted" | "denied" | "unsupported";
 
 interface AppCtx {

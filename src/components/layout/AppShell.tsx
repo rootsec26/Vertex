@@ -5,6 +5,7 @@ import { useEffect, type ReactNode } from "react";
 import { InboxPanel } from "@/components/inbox/InboxPanel";
 import { InviteSheet } from "@/components/inbox/InviteSheet";
 import { MyProfileSheet } from "@/components/profile/MyProfileSheet";
+import { ReportSheet } from "@/components/settings/ReportSheet";
 import { ProfileCard } from "@/components/profile/ProfileCard";
 import { SettingsSheet } from "@/components/settings/SettingsSheet";
 import { LogoMark } from "@/components/ui/Logo";
@@ -70,6 +71,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       {sheet === "settings" && <SettingsSheet />}
       {sheet === "myProfile" && <MyProfileSheet />}
       {sheet === "invite" && <InviteSheet />}
+      {sheet === "report" && <ReportSheet />}
       {profileId && <ProfileCard />}
       <Toast />
     </div>

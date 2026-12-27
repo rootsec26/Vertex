@@ -19,8 +19,16 @@ export type MonitorSecurityEvent =
 
 const DEDUPE_MS = 10_000;
 const lastReported = new Map<string, number>();
+/** Last client errors kept in memory — attached to bug reports as context. */
+const RECENT_ERRORS_MAX = 10;
+const recentErrors: string[] = [];
 let started = false;
 let reporting = false; // recursion guard — a failed log call must not log itself
+
+/** Snapshot of the most recent client-side errors (for app_reports.context). */
+export function monitorRecentErrors(): string[] {
+  return [...recentErrors];
+}
 
 function shouldReport(key: string): boolean {
   const now = Date.now();
@@ -69,6 +77,10 @@ function error(
   if (!message || typeof window === "undefined") return;
   const severity = options?.severity ?? "error";
   const route = options?.route ?? window.location.pathname;
+  recentErrors.push(
+    `${new Date().toISOString()} [${severity}] ${route}: ${message}`.slice(0, 500),
+  );
+  if (recentErrors.length > RECENT_ERRORS_MAX) recentErrors.shift();
   const key = `${severity}|${route}|${message.slice(0, 120)}`;
   if (!shouldReport(key)) return;
   rpcCall("log_internal_client_error", {
