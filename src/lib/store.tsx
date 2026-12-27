@@ -73,9 +73,11 @@ import type {
   Message,
   Poll,
   Question,
+  SavedItem,
   StatusKey,
   User,
 } from "./types";
+import { messageHasHashtag, normalizeHashtag } from "./hashtags";
 
 export type Theme = "dark" | "light";
 export type SheetKind = "settings" | "myProfile" | "invite" | "report" | null;
@@ -133,6 +135,19 @@ interface AppCtx {
   muteMember: (channelId: string, userId: string) => void;
   /** any member: report a message to the admins */
   reportMessage: (messageId: string) => void;
+  /** Smart Vault rows keyed by channel slug (community_saved_items) */
+  savedItems: Record<string, SavedItem[]>;
+  /** load (or refresh) a channel's vault; includeSnippets decrypts previews */
+  loadSavedItems: (channelId: string, includeSnippets?: boolean) => Promise<void>;
+  /** moderator/admin: pin a message into the group vault */
+  saveMessageToVault: (
+    channelId: string,
+    messageId: string,
+    title: string,
+    subjectTag?: string | null,
+  ) => Promise<boolean>;
+  /** moderator/admin: remove a message from the group vault */
+  unsaveMessage: (channelId: string, messageId: string) => Promise<boolean>;
   /** moderator: reports filed inside this group (community_get_group_reports) */
   fetchGroupReports: (channelId: string) => Promise<GroupReport[]>;
   /** real group roster via get_community_members (member-gated) */
@@ -168,6 +183,10 @@ interface AppCtx {
   messageErrors: Record<string, string>;
   /** clear the error and re-run the channel's message load */
   retryChannelMessages: (channelId: string) => void;
+  /** ensure one community message is present locally (point-read if needed) */
+  ensureChannelMessage: (channelId: string, messageId: string) => Promise<Message | null>;
+  /** search every loaded page of a community group for an exact hashtag */
+  searchChannelHashtag: (channelId: string, tag: string) => Promise<Message[]>;
   /** author/staff: mark a thread solved or reopen it */
   toggleThreadSolved: (threadId: string) => void;
 
@@ -500,6 +519,7 @@ interface OfflineSnapshot {
   /** community group slug -> group uuid (needed to queue sends offline) */
   groupIdBySlug: [string, string][];
   polls?: Record<string, Poll>;
+  savedItems?: Record<string, SavedItem[]>;
 }
 
 const DM_CHANNELS = CHANNELS.filter((c) => c.kind === "dm");
@@ -551,6 +571,7 @@ function dmRowToUiMessage(m: {
       text: marker.url ? "" : "🎤 رسالة صوتية",
       time: messageTime(m.created_at),
       voice: marker.url ? { url: marker.url, duration: marker.duration } : undefined,
+      createdAt: m.created_at,
     };
   }
   return {
@@ -558,6 +579,7 @@ function dmRowToUiMessage(m: {
     authorId: m.sender_id,
     text: m.content ?? "",
     time: messageTime(m.created_at),
+    createdAt: m.created_at,
   };
 }
 
@@ -628,6 +650,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [threads, setThreads] = useState<CommunityThread[]>([]);
   const [threadMsgs, setThreadMsgs] = useState<Record<string, Message[]>>({});
   const [polls, setPolls] = useState<Record<string, Poll>>({});
+  const [savedItems, setSavedItems] = useState<Record<string, SavedItem[]>>({});
   const [forumGroups, setForumGroups] = useState<
     { id: string; slug: string; name: string; description: string }[]
   >([]);
@@ -797,6 +820,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         deleted: !!r.is_deleted,
         edited: !!r.is_edited,
         voice,
+        createdAt: r.created_at,
       };
     },
     [],
@@ -1279,6 +1303,293 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  /** Load Smart Vault rows for one community channel. */
+  const loadSavedItems = useCallback(
+    async (channelId: string, includeSnippets = false) => {
+      const groupId = groupIdBySlugRef.current.get(channelId);
+      if (!groupId || isOffline()) return;
+      try {
+        const { data, error } = await getSupabase()
+          .from("community_saved_items")
+          .select("id, group_id, message_id, title, subject_tag, created_by, created_at")
+          .eq("group_id", groupId)
+          .order("created_at", { ascending: false })
+          .limit(300);
+        if (error) throw error;
+
+        const rows = (data ?? []) as {
+          id: string;
+          group_id: string;
+          message_id: string;
+          title: string;
+          subject_tag: string | null;
+          created_by: string;
+          created_at: string;
+        }[];
+
+        const fetchedSnippets: Record<string, string> = {};
+        if (includeSnippets && rows.length) {
+          const ids = [
+            ...new Set(rows.map((r) => r.message_id).filter((id) => UUID_RE.test(id))),
+          ].slice(0, 240);
+          for (let i = 0; i < ids.length; i += 60) {
+            try {
+              const msgs = await communityGetMessagesByIds(ids.slice(i, i + 60));
+              for (const r of msgs) {
+                const content = r.content ?? "";
+                fetchedSnippets[r.id] = parseVoiceMarker(content)
+                  ? "🎤 رسالة صوتية"
+                  : content || (r.file_name ? `📎 ${r.file_name}` : "");
+              }
+            } catch {
+              /* previews are best-effort — titles still render offline */
+            }
+          }
+        }
+
+        setSavedItems((prev) => {
+          const previous = new Map(
+            (prev[channelId] ?? []).map((item) => [item.messageId, item.snippet]),
+          );
+          return {
+            ...prev,
+            [channelId]: rows.map((r) => ({
+              id: r.id,
+              groupId: r.group_id,
+              messageId: r.message_id,
+              title: r.title,
+              subjectTag: r.subject_tag,
+              createdBy: r.created_by,
+              createdAt: r.created_at,
+              snippet:
+                fetchedSnippets[r.message_id] ??
+                previous.get(r.message_id) ??
+                null,
+            })),
+          };
+        });
+      } catch (e) {
+        vertexMonitor.error(`loadSavedItems ${channelId}: ${(e as Error)?.message ?? e}`, {
+          meta: { channelId },
+        });
+        setSavedItems((prev) =>
+          prev[channelId] ? prev : { ...prev, [channelId]: [] },
+        );
+      }
+    },
+    [],
+  );
+
+  /** Moderator/admin: pin a message into the group vault. */
+  const saveMessageToVault = useCallback(
+    async (
+      channelId: string,
+      messageId: string,
+      title: string,
+      subjectTag?: string | null,
+    ) => {
+      const groupId = groupIdBySlugRef.current.get(channelId);
+      const cleanTitle = title.trim().slice(0, 200);
+      const tag = subjectTag?.trim().slice(0, 80) || null;
+      if (!groupId || !UUID_RE.test(messageId) || !cleanTitle) {
+        notify("اكتب عنواناً مختصراً للملخص أولاً");
+        return false;
+      }
+      if (isOffline()) {
+        notify("التثبيت محتاج اتصال — تقدر تتصفح البنك المحفوظ offline");
+        return false;
+      }
+      const uid = authUserRef.current?.id ?? (UUID_RE.test(meId) ? meId : null);
+      if (!uid) {
+        notify("يجب تسجيل الدخول أولاً");
+        return false;
+      }
+      const target = (messages[channelId] ?? []).find((m) => m.id === messageId);
+      try {
+        const { data, error } = await getSupabase()
+          .from("community_saved_items")
+          .insert({
+            group_id: groupId,
+            message_id: messageId,
+            title: cleanTitle,
+            subject_tag: tag,
+            created_by: uid,
+          })
+          .select("id, group_id, message_id, title, subject_tag, created_by, created_at")
+          .single();
+        if (error) {
+          if (error.code === "23505") {
+            notify("الرسالة مثبتة في بنك الملخصات من قبل ⭐");
+            void loadSavedItems(channelId);
+            return false;
+          }
+          throw error;
+        }
+        const row = data as {
+          id: string;
+          group_id: string;
+          message_id: string;
+          title: string;
+          subject_tag: string | null;
+          created_by: string;
+          created_at: string;
+        };
+        const item: SavedItem = {
+          id: row.id,
+          groupId: row.group_id,
+          messageId: row.message_id,
+          title: row.title,
+          subjectTag: row.subject_tag,
+          createdBy: row.created_by,
+          createdAt: row.created_at,
+          snippet: target?.voice
+            ? "🎤 رسالة صوتية"
+            : target?.text
+              ? target.text.slice(0, 220)
+              : null,
+        };
+        setSavedItems((prev) => ({
+          ...prev,
+          [channelId]: [
+            item,
+            ...(prev[channelId] ?? []).filter((i) => i.messageId !== messageId),
+          ],
+        }));
+        notify("تم التثبيت في بنك الملخصات ⭐");
+        return true;
+      } catch (e) {
+        vertexMonitor.error(`saveMessageToVault ${messageId}: ${(e as Error)?.message ?? e}`);
+        notify("تعذر التثبيت — تأكد من صلاحياتك أو اتصالك");
+        return false;
+      }
+    },
+    [loadSavedItems, meId, messages, notify],
+  );
+
+  /** Moderator/admin: remove a message from the group vault. */
+  const unsaveMessage = useCallback(
+    async (channelId: string, messageId: string) => {
+      const groupId = groupIdBySlugRef.current.get(channelId);
+      if (!groupId || !UUID_RE.test(messageId)) return false;
+      if (isOffline()) {
+        notify("الإزالة محتاجة اتصال بالإنترنت");
+        return false;
+      }
+      try {
+        const { error } = await getSupabase()
+          .from("community_saved_items")
+          .delete()
+          .eq("group_id", groupId)
+          .eq("message_id", messageId);
+        if (error) throw error;
+        setSavedItems((prev) => ({
+          ...prev,
+          [channelId]: (prev[channelId] ?? []).filter((i) => i.messageId !== messageId),
+        }));
+        notify("تمت الإزالة من بنك الملخصات");
+        return true;
+      } catch (e) {
+        vertexMonitor.error(`unsaveMessage ${messageId}: ${(e as Error)?.message ?? e}`);
+        notify("تعذر الإزالة من بنك الملخصات");
+        return false;
+      }
+    },
+    [notify],
+  );
+
+  /** Point-read one community message and merge it into the open channel. */
+  const ensureChannelMessage = useCallback(
+    async (channelId: string, messageId: string) => {
+      if (!UUID_RE.test(messageId)) return null;
+      const existing = (messages[channelId] ?? []).find((m) => m.id === messageId);
+      if (existing) return existing;
+      const groupId = groupIdBySlugRef.current.get(channelId);
+      if (!groupId || isOffline()) return null;
+      try {
+        const rows = await communityGetMessagesByIds([messageId]);
+        const row = rows.find((r) => r.id === messageId && r.group_id === groupId);
+        if (!row) return null;
+        const msg = rowToUiMessage(row, (await fetchReactions([row.id]))[row.id]);
+        setUsers((prev) => {
+          const author = userFromMessageRow(row);
+          return prev.some((u) => u.id === author.id) ? prev : [...prev, author];
+        });
+        knownUserIds.current.add(row.sender_id);
+        setMessages((prev) => {
+          const arr = prev[channelId] ?? [];
+          if (arr.some((m) => m.id === msg.id)) return prev;
+          const next = [...arr, msg].sort(
+            (a, b) =>
+              (a.createdAt ?? "").localeCompare(b.createdAt ?? "") ||
+              a.id.localeCompare(b.id),
+          );
+          return { ...prev, [channelId]: next };
+        });
+        return msg;
+      } catch {
+        return null;
+      }
+    },
+    [fetchReactions, messages, rowToUiMessage],
+  );
+
+  /** Search all reachable pages of a group for an exact hashtag. */
+  const searchChannelHashtag = useCallback(
+    async (channelId: string, rawTag: string) => {
+      const tag = normalizeHashtag(rawTag);
+      if (!tag) return [];
+      const local = (messages[channelId] ?? []).filter(
+        (m) => !m.deleted && messageHasHashtag(m.text, tag),
+      );
+      const groupId = groupIdBySlugRef.current.get(channelId);
+      if (!groupId || isOffline()) {
+        return [...local].sort(
+          (a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""),
+        );
+      }
+
+      const found = new Map(local.map((m) => [m.id, m]));
+      const authors = new Map<string, User>();
+      let before: string | null = null;
+      let pages = 0;
+      try {
+        while (pages < 20) {
+          const rows = await communityListMessages(groupId, before, 200);
+          if (!rows.length) break;
+          const reactions = await fetchReactions(rows.map((r) => r.id));
+          for (const r of rows) {
+            if (r.thread_id || r.is_deleted) continue;
+            if (!messageHasHashtag(r.content ?? "", tag)) continue;
+            const msg = rowToUiMessage(r, reactions[r.id]);
+            found.set(msg.id, msg);
+            authors.set(r.sender_id, userFromMessageRow(r));
+          }
+          if (authors.size) {
+            setUsers((prev) => {
+              let next = prev;
+              for (const u of authors.values()) {
+                if (!next.some((x) => x.id === u.id)) next = [...next, u];
+              }
+              return next;
+            });
+            for (const id of authors.keys()) knownUserIds.current.add(id);
+            authors.clear();
+          }
+          const oldest = rows[0]?.created_at;
+          if (!oldest || rows.length < 200 || oldest === before) break;
+          before = oldest;
+          pages += 1;
+        }
+      } catch (e) {
+        vertexMonitor.error(`searchChannelHashtag ${channelId}: ${(e as Error)?.message ?? e}`);
+      }
+      return [...found.values()].sort(
+        (a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""),
+      );
+    },
+    [fetchReactions, messages, rowToUiMessage],
+  );
+
   /** Load (or reload) the decrypted message page for one community group. */
   const loadGroupMessages = useCallback(
     async (groupId: string, slug: string) => {
@@ -1373,6 +1684,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             ),
           );
           if (status === "member") {
+            void loadSavedItems(slug);
             if (!loadedGroupsRef.current.has(slug)) {
               await loadGroupMessages(groupId, slug);
             }
@@ -1391,7 +1703,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       })();
     },
-    [loadGroupMessages, communityReady, setMessageError, meId],
+    [loadGroupMessages, loadSavedItems, communityReady, setMessageError, meId],
   );
 
   /** Request membership for a platform/batch group (approval flow). */
@@ -1573,6 +1885,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       );
     }
     if (snap.polls) setPolls(snap.polls);
+    if (snap.savedItems) setSavedItems(snap.savedItems);
   }, []);
 
   /**
@@ -1776,6 +2089,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setThreads([]);
         setThreadMsgs({});
         threadMsgsRef.current = {};
+        setPolls({});
+        setSavedItems({});
         setForumGroups([]);
         forumGroupsRef.current = [];
         setForums([]);
@@ -1821,6 +2136,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         forumGroups: forumGroupsRef.current,
         groupIdBySlug: [...groupIdBySlugRef.current.entries()],
         polls,
+        savedItems,
       };
       void offlineSet("snapshot", snap);
     }, 1000);
@@ -1836,6 +2152,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     threadMsgs,
     dmConvs,
     polls,
+    savedItems,
   ]);
 
   // Realtime: live community_messages for every group.
@@ -1901,6 +2218,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
           })();
         },
       )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "community_saved_items" },
+        (p) => {
+          const row = (p.new ?? p.old) as { group_id?: string } | null;
+          const slug = row?.group_id
+            ? slugByGroupIdRef.current.get(row.group_id)
+            : undefined;
+          if (slug) void loadSavedItems(slug);
+        },
+      )
       .subscribe();
 
     // DM realtime: new private messages + conversation status changes.
@@ -1945,7 +2273,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       void sb.removeChannel(channel);
       void sb.removeChannel(dmChannel);
     };
-  }, [sessionUserId, handleCommunityChange, refreshReactions, refreshThreads, loadDm, fetchPollsForGroup]);
+  }, [sessionUserId, handleCommunityChange, refreshReactions, refreshThreads, loadDm, fetchPollsForGroup, loadSavedItems]);
 
   const me = useMemo(
     () => users.find((u) => u.id === meId) ?? users.find((u) => u.id === ME_ID)!,
@@ -2140,6 +2468,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           time: messageTime(new Date().toISOString()),
           replyTo,
           pending: true,
+          createdAt: new Date().toISOString(),
         };
         setMessages((prev) => ({
           ...prev,
@@ -2655,6 +2984,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
           );
         });
     },
+    savedItems,
+    loadSavedItems,
+    saveMessageToVault,
+    unsaveMessage,
+    ensureChannelMessage,
+    searchChannelHashtag,
     openCommunityChannel,
     requestJoin,
     openDmChannel,

@@ -137,11 +137,12 @@ async function invokeGateway<T>(body: Record<string, unknown>): Promise<T> {
 export async function communityListMessages(
   groupId: string,
   before?: string | null,
+  limit = 80,
 ): Promise<CommunityGatewayMessage[]> {
   const data = await invokeGateway<{ messages?: CommunityGatewayMessage[] }>({
     action: "list",
     p_group_id: groupId,
-    p_limit: 80,
+    p_limit: Math.min(Math.max(Math.trunc(limit), 1), 200),
     p_before: before ?? null,
   });
   return data.messages ?? [];

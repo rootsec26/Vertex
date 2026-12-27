@@ -95,6 +95,21 @@ export interface Message {
   pending?: boolean;
   /** voice note attachment (community-files / DM marker) */
   voice?: { url: string; duration: number };
+  /** source row timestamp when known — used for stable newest-first ordering */
+  createdAt?: string;
+}
+
+/** A message pinned into a community group's Smart Vault (community_saved_items). */
+export interface SavedItem {
+  id: string;
+  groupId: string;
+  messageId: string;
+  title: string;
+  subjectTag: string | null;
+  createdBy: string;
+  createdAt: string;
+  /** decrypted preview cached for vault cards; never persisted in SQL */
+  snippet?: string | null;
 }
 
 /** Live poll anchored to a community message (community_polls). */

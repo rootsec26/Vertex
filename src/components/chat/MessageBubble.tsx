@@ -13,6 +13,7 @@ import {
   Pencil,
   Pin,
   Reply,
+  Star,
   Trash2,
   VolumeX,
   X,
@@ -25,6 +26,7 @@ import { useApp } from "@/lib/store";
 import type { Message } from "@/lib/types";
 import { PollCard } from "./PollCard";
 import { RichText } from "./RichText";
+import { SaveToVaultDialog } from "./SaveToVaultDialog";
 import { VoicePlayer } from "./VoicePlayer";
 
 // Must match the server whitelist in toggle_community_reaction.
@@ -41,6 +43,8 @@ export function MessageBubble({
   onJump,
   channelId,
   animateIn,
+  saved = false,
+  onHashtag,
 }: {
   message: Message;
   replyTarget?: Message;
@@ -52,6 +56,8 @@ export function MessageBubble({
   onJump: (id: string) => void;
   channelId: string;
   animateIn?: boolean;
+  saved?: boolean;
+  onHashtag?: (tag: string) => void;
 }) {
   const {
     me,
@@ -65,10 +71,12 @@ export function MessageBubble({
     editMessage,
     muteMember,
     reportMessage,
+    unsaveMessage,
     polls,
   } = useApp();
   const [menuOpen, setMenuOpen] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [vaultOpen, setVaultOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const menuRef = useRef<HTMLDivElement>(null);
   const author = getUser(message.authorId);
@@ -104,6 +112,7 @@ export function MessageBubble({
   const reactions = Object.entries(message.reactions ?? {}).filter(([, ids]) => ids.length > 0);
 
   const isDm = channel?.kind === "dm";
+  const canUseVault = !!channel && channel.kind !== "dm";
   const poll = polls[message.id];
   // Senders may edit/delete their own community messages; DMs have no edit RPC.
   // Voice notes can't be edited (the marker + media url must stay intact).
@@ -243,7 +252,7 @@ export function MessageBubble({
               />
             ) : (
               <p className="whitespace-pre-wrap break-words text-[14.5px] leading-7">
-                <RichText text={message.text} onAccent={own} />
+                <RichText text={message.text} onAccent={own} onHashtag={onHashtag} />
               </p>
             )}
 
@@ -279,6 +288,13 @@ export function MessageBubble({
               }`}
             >
               {message.pinned && <Pin size={11} className="-rotate-45" />}
+              {saved && (
+                <Star
+                  size={11}
+                  className="fill-amber-400 text-amber-400"
+                  aria-label="محفوظ في بنك الملخصات"
+                />
+              )}
               {message.edited && <span className="italic">(معدّلة)</span>}
               {message.pending && (
                 <span title="في انتظار الاتصال — هتتبعت تلقائياً" className="inline-flex items-center gap-0.5 text-amber-400">
@@ -383,6 +399,23 @@ export function MessageBubble({
                     <div className="px-3 pb-1 pt-0.5 text-[10px] font-bold text-muted">
                       أدوات الإشراف
                     </div>
+                    {canUseVault && (
+                      saved ? (
+                        <MenuItem
+                          icon={<Star size={15} className="fill-amber-400 text-amber-400" />}
+                          label="إزالة من بنك الملخصات"
+                          onClick={act(() => {
+                            void unsaveMessage(channelId, message.id);
+                          })}
+                        />
+                      ) : (
+                        <MenuItem
+                          icon={<Star size={15} />}
+                          label="تثبيت في بنك الملخصات ⭐"
+                          onClick={act(() => setVaultOpen(true))}
+                        />
+                      )
+                    )}
                     <MenuItem
                       icon={<Pin size={15} />}
                       label={message.pinned ? "إلغاء التثبيت" : "تثبيت الرسالة"}
@@ -434,6 +467,13 @@ export function MessageBubble({
           </div>
         )}
       </div>
+      {vaultOpen && canUseVault && (
+        <SaveToVaultDialog
+          channelId={channelId}
+          message={message}
+          onClose={() => setVaultOpen(false)}
+        />
+      )}
     </div>
   );
 }

@@ -1,15 +1,25 @@
 "use client";
 
+import { Fragment } from "react";
+import { hashtagParts, normalizeHashtag } from "@/lib/hashtags";
 import { useApp } from "@/lib/store";
 
-/** Renders message text with highlighted, clickable @mentions. */
-export function RichText({ text, onAccent = false }: { text: string; onAccent?: boolean }) {
+/** Renders message text with highlighted, clickable @mentions and #hashtags. */
+export function RichText({
+  text,
+  onAccent = false,
+  onHashtag,
+}: {
+  text: string;
+  onAccent?: boolean;
+  onHashtag?: (tag: string) => void;
+}) {
   const { me, getUserByUsername, openProfile } = useApp();
   const parts = text.split(/(@[A-Za-z0-9_]+)/g);
 
   return (
     <>
-      {parts.map((part, i) => {
+      {parts.map((part, partIndex) => {
         if (part.length > 1 && part.startsWith("@")) {
           const username = part.slice(1);
           const target = getUserByUsername(username);
@@ -21,7 +31,7 @@ export function RichText({ text, onAccent = false }: { text: string; onAccent?: 
               : "bg-accent/15 text-accent";
           return (
             <button
-              key={i}
+              key={`${partIndex}-mention`}
               type="button"
               dir="ltr"
               onClick={() => target && openProfile(target.id)}
@@ -32,7 +42,33 @@ export function RichText({ text, onAccent = false }: { text: string; onAccent?: 
             </button>
           );
         }
-        return <span key={i}>{part}</span>;
+
+        return (
+          <Fragment key={`${partIndex}-text`}>
+            {hashtagParts(part).map((seg, i) => {
+              if (seg.type !== "hashtag" || !seg.tag) {
+                return <span key={`${partIndex}-${i}`}>{seg.value}</span>;
+              }
+              const tag = normalizeHashtag(seg.tag);
+              const cls =
+                "mx-0.5 inline-block rounded-md px-1 py-px align-baseline text-[0.95em] font-bold text-emerald-400";
+              return onHashtag ? (
+                <button
+                  key={`${partIndex}-${i}-tag`}
+                  type="button"
+                  onClick={() => onHashtag(tag)}
+                  className={`${cls} transition hover:underline`}
+                >
+                  {seg.value}
+                </button>
+              ) : (
+                <span key={`${partIndex}-${i}-tag`} className={cls}>
+                  {seg.value}
+                </span>
+              );
+            })}
+          </Fragment>
+        );
       })}
     </>
   );

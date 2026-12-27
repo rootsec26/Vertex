@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, Ban, Bell, BellOff, Info, Lock, MoreHorizontal, RefreshCw, Search, TriangleAlert, UserPlus, X } from "lucide-react";
+import { ArrowRight, Ban, Bell, BellOff, Info, Lock, MoreHorizontal, RefreshCw, Search, Star, TriangleAlert, UserPlus, X } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -11,11 +11,14 @@ import type { Message } from "@/lib/types";
 import { formatCount } from "@/lib/utils";
 import { ChannelInfoSheet } from "./ChannelInfoSheet";
 import { Composer } from "./Composer";
+import { HashtagResultsSheet } from "./HashtagResultsSheet";
 import { MessageBubble } from "./MessageBubble";
+import { SavedVaultSheet } from "./SavedVaultSheet";
+import { normalizeHashtag } from "@/lib/hashtags";
 
 export function ChatRoom() {
   const { id } = useParams<{ id: string }>();
-  const { getChannel, messages, toggleMute, markRead, sendMessage, getUser, openProfile, notify, me, canModerate, openCommunityChannel, openDmChannel, requestJoin, dmConversations, acceptRequest, declineRequest, blockDm, messageErrors, retryChannelMessages } =
+  const { getChannel, messages, toggleMute, markRead, sendMessage, getUser, openProfile, notify, me, canModerate, openCommunityChannel, openDmChannel, requestJoin, dmConversations, acceptRequest, declineRequest, blockDm, messageErrors, retryChannelMessages, savedItems, loadSavedItems, ensureChannelMessage, searchChannelHashtag } =
     useApp();
   const channel = getChannel(id);
   const list = channel ? (messages[channel.id] ?? []) : [];
@@ -24,6 +27,12 @@ export function ChatRoom() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [chatQuery, setChatQuery] = useState("");
+  const [vaultOpen, setVaultOpen] = useState(false);
+  const [hashtag, setHashtag] = useState<{
+    tag: string;
+    results: Message[];
+    loading: boolean;
+  } | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -55,6 +64,48 @@ export function ChatRoom() {
     void el.offsetWidth;
     el.classList.add("flash-msg");
   }, []);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      setVaultOpen(false);
+      setHashtag(null);
+      setSearchOpen(false);
+      setChatQuery("");
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [id]);
+
+  const openMessageById = useCallback(
+    (messageId: string) => {
+      setChatQuery("");
+      setSearchOpen(false);
+      void (async () => {
+        const ok = await ensureChannelMessage(id, messageId);
+        if (ok) window.setTimeout(() => jump(messageId), 80);
+      })();
+    },
+    [ensureChannelMessage, id, jump],
+  );
+
+  const openHashtag = useCallback(
+    (rawTag: string) => {
+      const tag = normalizeHashtag(rawTag);
+      if (!tag) return;
+      setHashtag({ tag, results: [], loading: true });
+      void searchChannelHashtag(id, tag)
+        .then((results) =>
+          setHashtag((prev) =>
+            prev?.tag === tag ? { ...prev, results, loading: false } : prev,
+          ),
+        )
+        .catch(() =>
+          setHashtag((prev) =>
+            prev?.tag === tag ? { ...prev, loading: false } : prev,
+          ),
+        );
+    },
+    [id, searchChannelHashtag],
+  );
 
   if (!channel) {
     return (
@@ -91,6 +142,9 @@ export function ChatRoom() {
   const dmInactive =
     channel.kind === "dm" && dmConv !== undefined && dmConv.status !== "active";
   const dmAwaitingMyAccept = dmConv?.status === "pending" && !dmConv.i_am_requester;
+  const savedIds = new Set(
+    (savedItems[channel.id] ?? []).map((item) => item.messageId),
+  );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -131,6 +185,21 @@ export function ChatRoom() {
         >
           <Search size={19} />
         </button>
+        {channel.kind !== "dm" && (
+          <button
+            onClick={() => setVaultOpen(true)}
+            aria-label="بنك الملخصات"
+            aria-pressed={vaultOpen}
+            className={`flex h-10 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition ${
+              vaultOpen
+                ? "bg-emerald-400/15 text-emerald-300"
+                : "text-muted hover:bg-elev hover:text-fg"
+            }`}
+          >
+            <Star size={18} className={vaultOpen ? "fill-current" : ""} />
+            <span className="hidden sm:inline">الملخصات</span>
+          </button>
+        )}
         <button
           onClick={() => {
             toggleMute(channel.id);
@@ -274,6 +343,8 @@ export function ChatRoom() {
                 onJump={jump}
                 channelId={channel.id}
                 animateIn={i === visibleList.length - 1 && messagesLoaded}
+                saved={savedIds.has(m.id)}
+                onHashtag={channel.kind === "dm" ? undefined : openHashtag}
               />
             );
           })}
@@ -363,6 +434,23 @@ export function ChatRoom() {
         />
       )}
 
+      {vaultOpen && channel.kind !== "dm" && (
+        <SavedVaultSheet
+          channel={channel}
+          onClose={() => setVaultOpen(false)}
+          onOpenMessage={openMessageById}
+        />
+      )}
+      {hashtag && channel.kind !== "dm" && (
+        <HashtagResultsSheet
+          channel={channel}
+          tag={hashtag.tag}
+          results={hashtag.results}
+          loading={hashtag.loading}
+          onClose={() => setHashtag(null)}
+          onJump={openMessageById}
+        />
+      )}
       {infoOpen && <ChannelInfoSheet channel={channel} onClose={() => setInfoOpen(false)} />}
     </div>
   );
