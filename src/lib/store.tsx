@@ -107,6 +107,8 @@ interface AppCtx {
     name: string,
   ) => Promise<{ ok: boolean; error?: string; daysRemaining?: number }>;
   canModerate: (user: User) => boolean;
+  /** platform admin (admins.role = admin/super_admin) — sees every batch group */
+  isAdmin: boolean;
 
   channels: Channel[];
   getChannel: (id: string) => Channel | undefined;
@@ -286,6 +288,29 @@ const KIND_ORDER: Record<string, number> = {
   batch: 2,
   staff: 3,
 };
+
+/** admins.role values that unlock the all-groups view. */
+const ADMIN_ROLES = new Set(["admin", "super_admin"]);
+
+function isAdminRole(role: string | null | undefined): boolean {
+  return !!role && ADMIN_ROLES.has(role);
+}
+
+/** Synthetic full-access membership so admins never hit the join card. */
+function adminMembership(groupId: string, userId: string): CommunityMembership {
+  return {
+    group_id: groupId,
+    user_id: userId,
+    role: "admin",
+    is_admin: true,
+    is_moderator: true,
+    can_moderate_messages: true,
+    can_send: true,
+    send_block_reason: "",
+    muted_until: null,
+    banned_at: null,
+  };
+}
 
 function groupToChannel(entry: CommunityGroupEntry): Channel | null {
   const g = entry.group;
@@ -615,6 +640,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [messageErrors, setMessageErrors] = useState<Record<string, string>>({});
   /** true once loadCommunity finished (success or failure) — gates pending opens */
   const [communityReady, setCommunityReady] = useState(false);
+  /** platform admin flag (admins.role admin/super_admin) — null = not checked yet */
+  const [isAdmin, setIsAdmin] = useState(false);
+  const isAdminRef = useRef<boolean | null>(null);
   const pendingOpensRef = useRef<Set<string>>(new Set());
   const pendingDmOpensRef = useRef<Set<string>>(new Set());
   const [soundOn, setSoundOnState] = useState(true);
@@ -707,6 +735,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         } catch {
           /* admins table not readable — keep default role */
         }
+        const admin = isAdminRole(adminRole);
+        isAdminRef.current = admin;
+        setIsAdmin(admin);
 
         const mapped = row
           ? userFromProfile(row as ProfileRow, adminRole, authUser)
@@ -880,6 +911,68 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (error || !data?.success) return;
 
       const entries = (data.groups ?? []) as CommunityGroupEntry[];
+
+      // Platform admins bypass the batch/level filter: merge every group row.
+      const uid = authUserRef.current?.id;
+      let admin = isAdminRef.current;
+      if (admin === null && uid) {
+        try {
+          const { data: adm } = await sb
+            .from("admins")
+            .select("role")
+            .eq("user_id", uid)
+            .maybeSingle();
+          admin = isAdminRole((adm as { role: string | null } | null)?.role);
+        } catch {
+          admin = false;
+        }
+        isAdminRef.current = admin;
+        setIsAdmin(admin);
+      }
+      if (admin && uid) {
+        // Best-effort: create real membership rows so the gateway/RPCs that
+        // check community_group_members treat the admin as a member. Requires
+        // the admin_join_all_community_groups() migration — safe to ignore.
+        try {
+          await sb.rpc("admin_join_all_community_groups");
+        } catch {
+          /* migration not applied yet — synthesized membership still applies */
+        }
+        try {
+          const { data: allGroups } = await sb
+            .from("community_groups")
+            .select(
+              "id,slug,kind,batch_key,name_ar,name_en,description_ar,description_en,avatar_url,is_verified,announcement_mode",
+            );
+          const known = new Set(entries.map((e) => e.group.id));
+          const missing = ((allGroups ?? []) as CommunityGroupJson[]).filter(
+            (g) => g?.id && !known.has(g.id),
+          );
+          if (missing.length) {
+            const counts = new Map<string, number>();
+            try {
+              const { data: mems } = await sb
+                .from("community_group_members")
+                .select("group_id");
+              for (const r of (mems ?? []) as { group_id: string }[]) {
+                counts.set(r.group_id, (counts.get(r.group_id) ?? 0) + 1);
+              }
+            } catch {
+              /* member counts are cosmetic — skip on failure */
+            }
+            for (const g of missing) {
+              entries.push({
+                group: { ...g, member_count: counts.get(g.id) ?? 0 },
+                status: "member",
+                membership: adminMembership(g.id, uid),
+              });
+            }
+          }
+        } catch {
+          /* groups table unreadable — keep the RPC-filtered list */
+        }
+      }
+
       const channelsNext: Channel[] = [];
       const slugByGroupId = new Map<string, string>();
       const groupIdBySlug = new Map<string, string>();
@@ -1254,8 +1347,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
             setMessageError(slug, "not_found");
             return;
           }
-          const m = state.membership ?? null;
-          const status = (state.join_status ?? "none") as Channel["memberStatus"];
+          // Admins get full access to every group — never the join card.
+          const admin = isAdminRef.current === true;
+          const m = admin
+            ? adminMembership(
+                state.group.id,
+                authUserRef.current?.id ?? meId,
+              )
+            : (state.membership ?? null);
+          const status = (
+            admin ? "member" : (state.join_status ?? "none")
+          ) as Channel["memberStatus"];
           const canSend = m ? m.can_send : state.group.kind !== "announcements";
           setChannels((prev) =>
             prev.map((c) =>
@@ -1289,7 +1391,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       })();
     },
-    [loadGroupMessages, communityReady, setMessageError],
+    [loadGroupMessages, communityReady, setMessageError, meId],
   );
 
   /** Request membership for a platform/batch group (approval flow). */
@@ -1959,6 +2061,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
     },
     canModerate: (user) => MODERATION_ROLES.includes(user.role),
+    isAdmin,
 
     channels,
     getChannel: (id) => channels.find((c) => c.id === id),
