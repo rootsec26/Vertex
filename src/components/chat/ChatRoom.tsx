@@ -376,7 +376,17 @@ export function ChatRoom() {
         </div>
       )}
 
-      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-3 py-4 md:px-6">
+      <div
+        ref={scroller}
+        className="min-h-0 flex-1 overflow-y-auto px-3 py-4 md:px-6"
+        style={{
+          backgroundImage:
+            "radial-gradient(ellipse 70% 45% at 50% 0%, rgba(16,185,129,0.04), transparent 70%), url(\"/patterns/vertex-chat-bg.svg\")",
+          backgroundRepeat: "no-repeat, repeat",
+          backgroundSize: "100% 100%, 240px 240px",
+          backgroundAttachment: "scroll, scroll",
+        }}
+      >
         <div className="mx-auto max-w-3xl">
           <div className="mb-2 flex justify-center">
             <span className="rounded-full border border-line bg-surface px-3 py-1 text-[11px] font-medium text-muted">
