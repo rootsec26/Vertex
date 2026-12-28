@@ -2,7 +2,7 @@
  * Network-first for navigations (fresh pages, cache fallback = instant load),
  * cache-first for hashed static assets, fonts and icons.
  * Never caches Supabase/API traffic or non-GET requests. */
-const CACHE = "vertex-v2";
+const CACHE = "vertex-v3";
 
 /** Last-resort Response so respondWith never resolves to undefined. */
 function offlineResponse() {
@@ -15,7 +15,10 @@ const PRECACHE = [
   "/install",
   "/login",
   "/manifest.webmanifest",
-  "/icon.svg",
+  "/favicon.png",
+  "/apple-touch-icon.png",
+  "/icon-192.png",
+  "/icon-512.png",
 ];
 
 self.addEventListener("install", (e) => {

@@ -8,10 +8,19 @@ import { PwaRegister } from "@/components/PwaRegister";
 export const metadata: Metadata = {
   title: "Vertex — مساحتك الآمنة للتعلم والتواصل",
   description: "مجتمع تعليمي آمن وخالٍ من المشتتات للدراسة والتواصل.",
+  icons: {
+    icon: [
+      { url: "/favicon.png", sizes: "64x64", type: "image/png" },
+      { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icon-512.png", sizes: "512x512", type: "image/png" },
+    ],
+    shortcut: [{ url: "/favicon.png", sizes: "64x64", type: "image/png" }],
+    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+  },
 };
 
 export const viewport: Viewport = {
-  themeColor: "#06080B",
+  themeColor: "#10B981",
   width: "device-width",
   initialScale: 1,
   maximumScale: 1,
